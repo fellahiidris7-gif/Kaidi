@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --kashaf-canvas: #FAF9F6;
+    --kashaf-surface: #FFFFFF;
+    --kashaf-surface-muted: #F3F0E9;
+    --kashaf-teal: #0A4A4A;
+    --kashaf-teal-hover: #073838;
+    --kashaf-beige: #E4CEA8;
+    --kashaf-beige-soft: #F5EEDD;
+    --kashaf-ink: #161B1B;
+    --kashaf-ink-muted: #5A6464;
+    --kashaf-border: #E5E2DA;
+  }
+
+  html {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: var(--kashaf-canvas);
+    color: var(--kashaf-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Noto Kufi Arabic', 'Cairo', system-ui, sans-serif;
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

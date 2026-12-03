@@ -1,0 +1,6 @@
+{
+  "name": "KashafAI — المساعد الكشفي الذكي",
+  "description": "مساعد ذكي لقادة الكشافة لتخطيط البرامج السنوية وبناء الحصص الكشفية والعروض التقديمية بالعربية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
