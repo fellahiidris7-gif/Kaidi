@@ -18,22 +18,71 @@ interface SlideViewerProps {
   sessionDetail?: SessionDetail;
 }
 
-const LAYOUT_ORDER: SlideLayout[] = ['cover', 'objectives', 'steps', 'challenge', 'closing'];
+const LAYOUT_ORDER: SlideLayout[] = [
+  'cover',
+  'warmup',
+  'objectives',
+  'concept',
+  'steps',
+  'activity',
+  'challenge',
+  'values',
+  'closing',
+];
+
+const LAYOUT_LABELS: Record<SlideLayout, string> = {
+  cover: 'الغلاف الترحيبي',
+  warmup: 'تنشيط وكسر جليد',
+  objectives: 'الأهداف التربوية',
+  concept: 'المفهوم الأساسي',
+  steps: 'خطوات التطبيق',
+  activity: 'الورشة الجماعية',
+  challenge: 'التحدي الميداني',
+  values: 'القيمة الكشفية',
+  closing: 'الخلاصة والمهمة',
+};
 
 function getSlideLayout(slide: SessionSlide, index: number): SlideLayout {
   return slide.layout ?? LAYOUT_ORDER[index % LAYOUT_ORDER.length];
 }
 
-const SlideGraphic: React.FC<{ layout: SlideLayout; isCover: boolean }> = ({ layout, isCover }) => {
-  const stroke = isCover ? '#E4CEA8' : '#0A4A4A';
-  const fillSoft = isCover ? 'rgba(228,206,168,0.14)' : 'rgba(10,74,74,0.07)';
+const SlideGraphic: React.FC<{ layout: SlideLayout; isCover: boolean; isDark: boolean }> = ({
+  layout,
+  isCover,
+  isDark,
+}) => {
+  const stroke = isCover ? '#E4CEA8' : isDark ? '#169494' : '#0B5252';
+  const accentStroke = isDark ? '#E4CEA8' : '#9E6B24';
+  const fillSoft = isCover
+    ? 'rgba(228,206,168,0.16)'
+    : isDark
+    ? 'rgba(22,148,148,0.16)'
+    : 'rgba(11,82,82,0.1)';
+  const accentFillSoft = isDark ? 'rgba(228,206,168,0.14)' : 'rgba(158,107,36,0.12)';
 
   if (layout === 'cover') {
     return (
       <svg viewBox="0 0 80 80" className="w-16 h-16 shrink-0" aria-hidden="true">
         <circle cx="40" cy="40" r="34" fill={fillSoft} stroke={stroke} strokeWidth="2" />
         <polygon points="40,14 48,38 40,44 32,38" fill={stroke} />
-        <polygon points="40,66 48,42 40,36 32,42" fill="none" stroke={stroke} strokeWidth="1.8" />
+        <polygon
+          points="40,66 48,42 40,36 32,42"
+          fill="none"
+          stroke={stroke}
+          strokeWidth="1.8"
+        />
+      </svg>
+    );
+  }
+  if (layout === 'warmup') {
+    return (
+      <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
+        <circle cx="40" cy="40" r="30" fill={accentFillSoft} stroke={accentStroke} strokeWidth="2" />
+        <path
+          d="M44 18 L28 42 H40 L36 62 L52 38 H40 Z"
+          fill={accentStroke}
+          opacity="0.85"
+        />
       </svg>
     );
   }
@@ -46,27 +95,79 @@ const SlideGraphic: React.FC<{ layout: SlideLayout; isCover: boolean }> = ({ lay
       </svg>
     );
   }
+  if (layout === 'concept') {
+    return (
+      <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
+        <rect x="14" y="14" width="52" height="52" rx="14" fill={fillSoft} stroke={stroke} strokeWidth="2" />
+        <circle cx="40" cy="34" r="10" fill="none" stroke={stroke} strokeWidth="2" />
+        <path d="M34 48 H46 M36 54 H44" stroke={stroke} strokeWidth="2.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
   if (layout === 'steps') {
     return (
       <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
         <rect x="10" y="14" width="60" height="52" rx="12" fill={fillSoft} />
-        <path d="M22 52 L36 38 L46 46 L58 26" fill="none" stroke={stroke} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <path
+          d="M22 52 L36 38 L46 46 L58 26"
+          fill="none"
+          stroke={stroke}
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
         <circle cx="58" cy="26" r="4" fill={stroke} />
+      </svg>
+    );
+  }
+  if (layout === 'activity') {
+    return (
+      <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
+        <circle cx="28" cy="34" r="11" fill={fillSoft} stroke={stroke} strokeWidth="2" />
+        <circle cx="52" cy="34" r="11" fill={fillSoft} stroke={stroke} strokeWidth="2" />
+        <circle cx="40" cy="52" r="12" fill={accentFillSoft} stroke={accentStroke} strokeWidth="2" />
       </svg>
     );
   }
   if (layout === 'challenge') {
     return (
       <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
-        <path d="M40 12 L68 62 H12 Z" fill={fillSoft} stroke={stroke} strokeWidth="2" strokeLinejoin="round" />
-        <path d="M40 34 L50 62 H30 Z" fill={stroke} opacity="0.25" />
+        <path
+          d="M40 12 L68 62 H12 Z"
+          fill={accentFillSoft}
+          stroke={accentStroke}
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <path d="M40 34 L50 62 H30 Z" fill={accentStroke} opacity="0.28" />
+      </svg>
+    );
+  }
+  if (layout === 'values') {
+    return (
+      <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
+        <circle cx="40" cy="40" r="30" fill={fillSoft} stroke={stroke} strokeWidth="2" />
+        <path
+          d="M26 42 L36 52 L56 28"
+          fill="none"
+          stroke={stroke}
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }
   return (
     <svg viewBox="0 0 80 80" className="w-14 h-14 shrink-0" aria-hidden="true">
       <circle cx="40" cy="40" r="30" fill={fillSoft} />
-      <path d="M40 18 L46 33 L62 35 L50 46 L53 62 L40 54 L27 62 L30 46 L18 35 L34 33 Z" fill="none" stroke={stroke} strokeWidth="2" strokeLinejoin="round" />
+      <path
+        d="M40 18 L46 33 L62 35 L50 46 L53 62 L40 54 L27 62 L30 46 L18 35 L34 33 Z"
+        fill="none"
+        stroke={stroke}
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 };
@@ -77,17 +178,26 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
   sessionDetail,
 }) => {
   const { state } = useKashaf();
+  const activeStage = state.leader?.stage ?? state.config.stage;
+  const isDark = state.settings.theme === 'dark';
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   const safeSlides = slides.length > 0 ? slides : [];
   const total = safeSlides.length;
-  const activeSlide = safeSlides[currentIndex] || safeSlides[0];
+  const clampedIndex = Math.min(currentIndex, Math.max(total - 1, 0));
+  const activeSlide = safeSlides[clampedIndex] || safeSlides[0];
 
   useEffect(() => {
     setCurrentIndex(0);
-  }, [slides]);
+  }, [sessionTitle]);
+
+  useEffect(() => {
+    if (currentIndex >= total && total > 0) {
+      setCurrentIndex(total - 1);
+    }
+  }, [currentIndex, total]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -111,8 +221,10 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
     return null;
   }
 
-  const layout = getSlideLayout(activeSlide, currentIndex);
+  const layout = getSlideLayout(activeSlide, clampedIndex);
   const isCoverSlide = layout === 'cover';
+  const isWarmHighlight = layout === 'challenge' || layout === 'warmup';
+  const paddedNumber = String(clampedIndex + 1).padStart(2, '0');
 
   const handleDownloadPptx = async () => {
     if (!sessionDetail || isExporting) return;
@@ -120,7 +232,7 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
     try {
       await exportSessionToPptx(
         sessionTitle,
-        state.config.stage,
+        activeStage,
         state.leader?.unit || 'الوحدة الكشفية',
         sessionDetail
       );
@@ -133,21 +245,21 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
     <div
       className={
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-[#121616] flex flex-col justify-between p-6 md:p-10'
+          ? 'fixed inset-0 z-50 bg-[#F6F7F5] dark:bg-[#0B0F13] flex flex-col justify-between p-6 md:p-10'
           : 'flex flex-col gap-4'
       }
     >
       {/* Controls Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 text-xs font-medium">
-          <span className={isFullscreen ? 'text-[#E4CEA8]' : 'text-[#5A6464]'}>
-            العرض التقديمي · مرحلة {state.config.stage}
+          <span className="text-[#54615D] dark:text-[#93A19D]">
+            العرض التقديمي · مرحلة {activeStage}
           </span>
-          <span className={isFullscreen ? 'text-white/30' : 'text-[#D6D2C8]'} aria-hidden="true">
+          <span className="text-[#DDE2DD] dark:text-white/25" aria-hidden="true">
             ·
           </span>
-          <span className={`tabular-nums ${isFullscreen ? 'text-white/80' : 'text-[#0A4A4A]'}`}>
-            {currentIndex + 1} / {total}
+          <span className="tabular-nums font-semibold text-[#9E6B24] dark:text-[#E4CEA8]">
+            {clampedIndex + 1} / {total}
           </span>
         </div>
 
@@ -157,11 +269,7 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
               type="button"
               onClick={() => void handleDownloadPptx()}
               disabled={isExporting}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                isFullscreen
-                  ? 'border-[#E4CEA8]/40 text-[#E4CEA8] hover:bg-white/10'
-                  : 'border-[#0A4A4A] bg-[#0A4A4A] text-white hover:bg-[#073838]'
-              }`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0B5252] hover:bg-[#083F3F] dark:bg-[#127A7A] dark:hover:bg-[#169494] text-white transition-colors cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{isExporting ? 'جاري التجهيز...' : 'تحميل PowerPoint'}</span>
@@ -171,11 +279,7 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
           <button
             type="button"
             onClick={() => setIsFullscreen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-              isFullscreen
-                ? 'border-white/20 text-white hover:bg-white/10'
-                : 'border-[#E5E2DA] bg-white text-[#161B1B] hover:bg-[#F3F0E9]'
-            }`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[#DDE2DD] dark:border-white/[0.1] bg-[#F6F7F5] dark:bg-[#121820] text-[#111816] dark:text-[#F1F5F3] hover:bg-[#EEF1EE] dark:hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap"
           >
             {isFullscreen ? (
               <Minimize2 className="w-3.5 h-3.5" />
@@ -187,31 +291,31 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
         </div>
       </div>
 
-      {/* 16:9 Slide Canvas with Layout-Aware Styling */}
+      {/* 16:9 Slide Canvas */}
       <div
         className={`relative w-full aspect-[16/9] rounded-2xl border overflow-hidden flex flex-col justify-between p-6 md:p-9 transition-colors ${
           isCoverSlide
-            ? 'bg-[#0A4A4A] text-white border-[#0A4A4A]'
-            : layout === 'challenge'
-            ? 'bg-[#FAF5EB] text-[#161B1B] border-[#E4CEA8]'
-            : 'bg-white text-[#161B1B] border-[#E5E2DA]'
-        } ${isFullscreen ? 'max-w-5xl mx-auto my-auto' : ''}`}
+            ? 'bg-gradient-to-br from-[#0B5252] via-[#094042] to-[#072B2E] dark:from-[#0A4A4A] dark:via-[#0C363A] dark:to-[#091B20] text-white border-[#0B5252] dark:border-[#148A8A]/45'
+            : isWarmHighlight
+            ? 'bg-[#FAF7F0] dark:bg-[#18212B] text-[#111816] dark:text-[#F1F5F3] border-[#9E6B24]/35 dark:border-[#E4CEA8]/35'
+            : 'bg-[#F6F7F5] dark:bg-[#121820] text-[#111816] dark:text-[#F1F5F3] border-[#DDE2DD] dark:border-white/[0.1]'
+        } ${isFullscreen ? 'max-w-5xl mx-auto my-auto shadow-2xl shadow-black/20 dark:shadow-black/70' : ''}`}
       >
         {/* Top Meta */}
         <div className="flex items-center justify-between gap-4 text-xs">
           <span
-            className={
-              isCoverSlide ? 'text-[#E4CEA8] font-medium' : 'text-[#5A6464] font-medium'
-            }
-          >
-            {state.leader?.unit || 'الوحدة الكشفية'} · {sessionTitle}
-          </span>
-          <span
-            className={`tabular-nums font-mono ${
-              isCoverSlide ? 'text-white/60' : 'text-[#8B9494]'
+            className={`font-medium truncate ${
+              isCoverSlide ? 'text-[#E4CEA8]' : 'text-[#9E6B24] dark:text-[#E4CEA8]'
             }`}
           >
-            0{currentIndex + 1}
+            {state.leader?.unit || 'الوحدة الكشفية'} · {LAYOUT_LABELS[layout]}
+          </span>
+          <span
+            className={`tabular-nums font-mono shrink-0 ${
+              isCoverSlide ? 'text-white/65' : 'text-[#54615D] dark:text-white/50'
+            }`}
+          >
+            {paddedNumber}
           </span>
         </div>
 
@@ -220,20 +324,24 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
           <div className="flex-1 min-w-0">
             <h3
               className={`text-lg md:text-2xl font-bold leading-snug mb-4 ${
-                isCoverSlide ? 'text-white' : 'text-[#0A4A4A]'
+                isCoverSlide
+                  ? 'text-white'
+                  : isWarmHighlight
+                  ? 'text-[#9E6B24] dark:text-[#E4CEA8]'
+                  : 'text-[#0B5252] dark:text-[#E4CEA8]'
               }`}
             >
               {activeSlide.title}
             </h3>
 
-            {layout === 'steps' || layout === 'objectives' ? (
+            {layout === 'steps' || layout === 'objectives' || layout === 'activity' ? (
               <div className="space-y-2.5">
-                {activeSlide.bullets.map((bullet, idx) => (
+                {(Array.isArray(activeSlide.bullets) ? activeSlide.bullets : []).map((bullet, idx) => (
                   <div
                     key={idx}
-                    className="flex items-start gap-3 text-sm md:text-base text-[#1F2727] bg-[#FAF9F6] border border-[#EFECE4] rounded-xl px-3.5 py-2"
+                    className="flex items-start gap-3 text-sm md:text-base text-[#111816] dark:text-[#F1F5F3] bg-white dark:bg-[#0B0F13]/55 border border-[#DDE2DD] dark:border-white/[0.08] rounded-xl px-3.5 py-2"
                   >
-                    <span className="font-mono text-xs font-bold text-[#0A4A4A] mt-0.5 tabular-nums shrink-0">
+                    <span className="font-mono text-xs font-bold text-[#0B5252] dark:text-[#169494] mt-0.5 tabular-nums shrink-0">
                       0{idx + 1}
                     </span>
                     <span className="leading-snug">{bullet}</span>
@@ -242,16 +350,20 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
               </div>
             ) : (
               <ul className="space-y-2.5">
-                {activeSlide.bullets.map((bullet, idx) => (
+                {(Array.isArray(activeSlide.bullets) ? activeSlide.bullets : []).map((bullet, idx) => (
                   <li
                     key={idx}
                     className={`flex items-start gap-3 text-sm md:text-base leading-relaxed ${
-                      isCoverSlide ? 'text-white/95' : 'text-[#2B3333]'
+                      isCoverSlide ? 'text-white/95' : 'text-[#111816] dark:text-[#E2E8F0]'
                     }`}
                   >
                     <span
                       className={`mt-2 w-1.5 h-1.5 rounded-full shrink-0 ${
-                        isCoverSlide ? 'bg-[#E4CEA8]' : 'bg-[#0A4A4A]'
+                        isCoverSlide
+                          ? 'bg-[#E4CEA8]'
+                          : isWarmHighlight
+                          ? 'bg-[#9E6B24] dark:bg-[#E4CEA8]'
+                          : 'bg-[#0B5252] dark:bg-[#169494]'
                       }`}
                     />
                     <span>{bullet}</span>
@@ -262,7 +374,7 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
           </div>
 
           <div className="hidden sm:block">
-            <SlideGraphic layout={layout} isCover={isCoverSlide} />
+            <SlideGraphic layout={layout} isCover={isCoverSlide} isDark={isDark} />
           </div>
         </div>
 
@@ -270,60 +382,62 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
         <div
           className={`pt-3 border-t flex items-center gap-2 text-xs ${
             isCoverSlide
-              ? 'border-white/15 text-[#E4CEA8]'
-              : 'border-[#EFECE4] text-[#5A6464]'
+              ? 'border-white/15 text-white/80'
+              : 'border-[#DDE2DD] dark:border-white/[0.09] text-[#54615D] dark:text-[#93A19D]'
           }`}
         >
-          <Eye className="w-3.5 h-3.5 shrink-0" />
+          <Eye
+            className={`w-3.5 h-3.5 shrink-0 ${
+              isCoverSlide ? 'text-[#E4CEA8]' : 'text-[#9E6B24] dark:text-[#E4CEA8]'
+            }`}
+          />
           <span className="truncate">توجيه بصري: {activeSlide.visualHint}</span>
         </div>
       </div>
 
       {/* Leader Speaker Note */}
       {activeSlide.speakerNote && !isFullscreen && (
-        <div className="px-4 py-2.5 rounded-xl bg-[#F5EEDD]/60 border border-[#E4CEA8]/60 flex items-center gap-2 text-xs text-[#161B1B]">
-          <MessageSquare className="w-3.5 h-3.5 text-[#0A4A4A] shrink-0" />
+        <div className="px-4 py-2.5 rounded-xl bg-[#F3EAD7]/60 dark:bg-[#E4CEA8]/[0.08] border border-[#9E6B24]/30 dark:border-[#E4CEA8]/25 flex items-center gap-2 text-xs text-[#9E6B24] dark:text-[#E4CEA8]">
+          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
           <span>
-            <strong className="font-semibold">توجيه التقديم للقائد:</strong> {activeSlide.speakerNote}
+            <strong className="font-semibold">توجيه التقديم للقائد:</strong>{' '}
+            <span className="text-[#111816] dark:text-[#F1F5F3]">{activeSlide.speakerNote}</span>
           </span>
         </div>
       )}
 
       {/* Navigation Controls */}
       <div
-        className={`flex items-center justify-between gap-4 ${
+        className={`flex items-center justify-between gap-3 ${
           isFullscreen ? 'max-w-5xl w-full mx-auto' : ''
         }`}
       >
         <button
           type="button"
           onClick={() => setCurrentIndex((prev) => Math.max(prev - 1, 0))}
-          disabled={currentIndex === 0}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-            currentIndex === 0
-              ? 'opacity-40 cursor-not-allowed border-[#E5E2DA] text-[#8B9494]'
-              : isFullscreen
-              ? 'border-white/20 text-white hover:bg-white/10 cursor-pointer'
-              : 'border-[#E5E2DA] bg-white text-[#161B1B] hover:bg-[#F3F0E9] cursor-pointer'
+          disabled={clampedIndex === 0}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+            clampedIndex === 0
+              ? 'opacity-35 cursor-not-allowed border-[#DDE2DD] dark:border-white/[0.08] text-[#86928E] dark:text-[#5B6965]'
+              : 'border-[#DDE2DD] dark:border-white/[0.1] bg-[#F6F7F5] dark:bg-[#121820] text-[#111816] dark:text-[#F1F5F3] hover:bg-[#EEF1EE] dark:hover:bg-white/[0.08] cursor-pointer'
           }`}
         >
           <ChevronRight className="w-4 h-4" />
           <span>السابق</span>
         </button>
 
-        <div className="flex items-center gap-1.5">
-          {safeSlides.map((_, idx) => (
+        <div className="flex flex-wrap items-center justify-center gap-1">
+          {safeSlides.map((s, idx) => (
             <button
               key={idx}
               type="button"
               onClick={() => setCurrentIndex(idx)}
+              title={s.title}
               aria-label={`الشريحة ${idx + 1}`}
-              className={`h-8 min-w-8 px-2.5 text-xs font-medium rounded-lg tabular-nums transition-colors cursor-pointer ${
-                idx === currentIndex
-                  ? 'bg-[#0A4A4A] text-white'
-                  : isFullscreen
-                  ? 'text-white/70 hover:bg-white/10'
-                  : 'text-[#5A6464] hover:bg-[#EFECE4]'
+              className={`h-7 min-w-7 px-2 text-xs font-medium rounded-lg tabular-nums transition-colors cursor-pointer ${
+                idx === clampedIndex
+                  ? 'bg-[#0B5252] dark:bg-[#127A7A] text-white'
+                  : 'text-[#54615D] dark:text-[#93A19D] hover:bg-[#EEF1EE] dark:hover:bg-white/[0.08] hover:text-[#111816] dark:hover:text-white'
               }`}
             >
               {idx + 1}
@@ -334,13 +448,11 @@ export const SlideViewer: React.FC<SlideViewerProps> = ({
         <button
           type="button"
           onClick={() => setCurrentIndex((prev) => Math.min(prev + 1, total - 1))}
-          disabled={currentIndex === total - 1}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-            currentIndex === total - 1
-              ? 'opacity-40 cursor-not-allowed border-[#E5E2DA] text-[#8B9494]'
-              : isFullscreen
-              ? 'border-white/20 text-white hover:bg-white/10 cursor-pointer'
-              : 'border-[#E5E2DA] bg-white text-[#161B1B] hover:bg-[#F3F0E9] cursor-pointer'
+          disabled={clampedIndex === total - 1}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+            clampedIndex === total - 1
+              ? 'opacity-35 cursor-not-allowed border-[#DDE2DD] dark:border-white/[0.08] text-[#86928E] dark:text-[#5B6965]'
+              : 'border-[#DDE2DD] dark:border-white/[0.1] bg-[#F6F7F5] dark:bg-[#121820] text-[#111816] dark:text-[#F1F5F3] hover:bg-[#EEF1EE] dark:hover:bg-white/[0.08] cursor-pointer'
           }`}
         >
           <span>التالي</span>

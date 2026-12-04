@@ -13,17 +13,22 @@ export async function exportSessionToPptx(
   pptx.title = sessionTitle;
   pptx.subject = `حصة كشفية - مرحلة ${stage}`;
 
-  const TEAL = '0A4A4A';
+  const TEAL = '0B5252';
   const BEIGE = 'E4CEA8';
-  const CANVAS = 'FAF9F6';
-  const INK = '161B1B';
-  const MUTED = '5A6464';
+  const SAND_DARK = '9E6B24';
+  const CANVAS = 'F6F7F5';
+  const WARM_BG = 'FAF7F0';
+  const INK = '111816';
+  const MUTED = '54615D';
+
+  const totalPadded = String(detail.slides.length).padStart(2, '0');
 
   detail.slides.forEach((slideData, idx) => {
     const slide = pptx.addSlide();
     const isCover = idx === 0 || slideData.layout === 'cover';
+    const isChallenge = slideData.layout === 'challenge' || slideData.layout === 'warmup';
 
-    slide.background = { color: isCover ? TEAL : CANVAS };
+    slide.background = { color: isCover ? TEAL : isChallenge ? WARM_BG : CANVAS };
 
     // Top subtle header bar
     slide.addText(`${unitName} · مرحلة ${stage}`, {
@@ -38,7 +43,8 @@ export async function exportSessionToPptx(
       rtlMode: true,
     });
 
-    slide.addText(`0${idx + 1} / 0${detail.slides.length}`, {
+    const currentPadded = String(idx + 1).padStart(2, '0');
+    slide.addText(`${currentPadded} / ${totalPadded}`, {
       x: 8.2,
       y: 0.35,
       w: 1.2,
@@ -57,7 +63,7 @@ export async function exportSessionToPptx(
       h: 0.85,
       fontSize: isCover ? 28 : 22,
       bold: true,
-      color: isCover ? 'FFFFFF' : TEAL,
+      color: isCover ? 'FFFFFF' : isChallenge ? SAND_DARK : TEAL,
       align: 'right',
       fontFace: 'Cairo',
       rtlMode: true,
@@ -69,7 +75,7 @@ export async function exportSessionToPptx(
       y: isCover ? 2.25 : 1.85,
       w: 1.8,
       h: 0.06,
-      fill: { color: isCover ? BEIGE : TEAL },
+      fill: { color: isCover ? BEIGE : isChallenge ? SAND_DARK : TEAL },
     });
 
     // Bullets
@@ -88,7 +94,7 @@ export async function exportSessionToPptx(
       x: 0.8,
       y: isCover ? 2.55 : 2.15,
       w: 8.6,
-      h: 2.3,
+      h: 2.35,
       align: 'right',
       fontFace: 'Cairo',
       rtlMode: true,

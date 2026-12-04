@@ -2,25 +2,34 @@
  * UI_CONTRACT Store
  * Exposes decoupled state & semantic actions via `useKashaf()`.
  */
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type {
   AnnualPlanConfig,
   AnnualPlanItem,
   AppSettings,
   AppView,
+  ChatMessage,
   CurriculumReferenceIndex,
   CurriculumRule,
-  CurriculumScope,
   KashafActions,
   KashafState,
   LeaderProfile,
   LoadingState,
-  SavedActivity,
+  PdfSectionChunk,
+  RowSuggestion,
   ScoutStage,
   SessionDetail,
   StoredPdfCurriculum,
 } from '../types';
-import { DEFAULT_CURRICULA, DEFAULT_SAVED_ACTIVITIES } from './curricula';
+import { DEFAULT_CURRICULA } from './curricula';
 import { resolveActivePdfReference } from './curriculumIndex';
 import {
   apiAnalyzeCurriculumPdf,
@@ -30,35 +39,38 @@ import {
   apiImportAnnualFromImage,
   apiImportAnnualFromPdfText,
   apiRefineSession,
+  apiSendCurriculumChat,
+  apiSuggestPlan,
 } from './geminiService';
 import {
   mockAnalyzeCurriculumPdf,
   mockAutoCompletePlan,
   mockGenerateAnnualPlan,
-  mockGenerateSessionPack,
   mockImportAnnualFromText,
-  mockRefineSession,
+  mockSuggestPlan,
 } from './mockEngine';
-import { extractTextFromPdf } from './pdfParser';
+import { extractTextFromPdf, splitPastedTextIntoSections } from './pdfParser';
 import {
   clearAllWorkspaceData,
   clearLeaderProfile,
   getSessionCacheKey,
   loadAnnualState,
+  loadChatHistory,
   loadCurricula,
   loadLeaderProfile,
   loadPdfCurricula,
-  loadSavedActivities,
   loadSessionCache,
   loadSettings,
   saveAnnualState,
+  saveChatHistory,
   saveCurricula,
   saveLeaderProfile,
   savePdfCurricula,
-  saveSavedActivities,
   saveSessionCache,
   saveSettings,
 } from '../utils/storage';
+
+const STRICT_OUT_OF_CURRICULUM_REPLY = 'هذه المعلومة غير واردة في المنهاج المرفق لهذه المرحلة.';
 
 function getUpcomingSaturday(): string {
   const now = new Date();
@@ -102,17 +114,22 @@ interface KashafContextValue {
 const KashafContext = createContext<KashafContextValue | null>(null);
 
 export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialLeader = loadLeaderProfile();
   const initialAnnual = loadAnnualState();
-  const initialConfig = initialAnnual?.config ?? DEFAULT_CONFIG;
+  const baseConfig = initialAnnual?.config ?? DEFAULT_CONFIG;
+  const lockedInitialConfig: AnnualPlanConfig = initialLeader
+    ? { ...baseConfig, stage: initialLeader.stage }
+    : baseConfig;
   const initialItems =
     initialAnnual?.items && initialAnnual.items.length > 0
       ? initialAnnual.items
-      : createStarterRows(initialConfig.startDate, 4);
+      : createStarterRows(lockedInitialConfig.startDate, 4);
 
-  const [leader, setLeader] = useState<LeaderProfile | null>(() => loadLeaderProfile());
+  const [leader, setLeader] = useState<LeaderProfile | null>(initialLeader);
   const [activeView, setActiveView] = useState<AppView>('annual');
-  const [config, setConfig] = useState<AnnualPlanConfig>(initialConfig);
+  const [config, setConfig] = useState<AnnualPlanConfig>(lockedInitialConfig);
   const [planItems, setPlanItems] = useState<AnnualPlanItem[]>(initialItems);
+  const [suggestions, setSuggestions] = useState<Record<number, RowSuggestion>>({});
   const [selectedSession, setSelectedSession] = useState<AnnualPlanItem | null>(null);
   const [sessionCache, setSessionCache] = useState<Record<string, SessionDetail>>(() =>
     loadSessionCache()
@@ -121,21 +138,39 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     loadCurricula()
   );
   const [pdfCurricula, setPdfCurricula] = useState<
-    Partial<Record<CurriculumScope, StoredPdfCurriculum>>
+    Partial<Record<ScoutStage, StoredPdfCurriculum>>
   >(() => loadPdfCurricula());
-  const [savedActivities, setSavedActivities] = useState<SavedActivity[]>(() =>
-    loadSavedActivities()
+  const [chatHistory, setChatHistory] = useState<Partial<Record<ScoutStage, ChatMessage[]>>>(() =>
+    loadChatHistory()
   );
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (settings.theme === 'dark') {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+  }, [settings.theme]);
   const [loading, setLoading] = useState<LoadingState>({
     plan: false,
     autoComplete: false,
+    suggest: false,
     import: false,
     session: false,
     refine: false,
     pdf: false,
+    chat: false,
+    chatPhase: null,
   });
   const [error, setError] = useState<string | null>(null);
+
+  const activeStage: ScoutStage = leader?.stage ?? config.stage;
 
   const persistRows = useCallback((cfg: AnnualPlanConfig, items: AnnualPlanItem[]) => {
     saveAnnualState({
@@ -145,17 +180,78 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
-  const login = useCallback((profile: LeaderProfile) => {
-    saveLeaderProfile(profile);
-    setLeader(profile);
-    setActiveView('annual');
-    setError(null);
-  }, []);
+  const login = useCallback(
+    (firstName: string, lastName: string, stage: ScoutStage) => {
+      const f = firstName.trim() || 'قائد';
+      const l = lastName.trim();
+      const profile: LeaderProfile = {
+        firstName: f,
+        lastName: l,
+        name: `${f}${l ? ` ${l}` : ''}`.trim(),
+        stage,
+        unit: `وحدة ${stage}`,
+      };
+      saveLeaderProfile(profile);
+      setLeader(profile);
+      const nextCfg: AnnualPlanConfig = { ...config, stage };
+      setConfig(nextCfg);
+      persistRows(nextCfg, planItems);
+      setSelectedSession(null);
+      setSuggestions({});
+      setActiveView('annual');
+      setError(null);
+    },
+    [config, persistRows, planItems]
+  );
+
+  const updateLeaderProfile = useCallback(
+    (firstName: string, lastName: string, unit: string) => {
+      setLeader((prev) => {
+        if (!prev) return prev;
+        const f = firstName.trim() || prev.firstName;
+        const l = lastName.trim();
+        const next: LeaderProfile = {
+          ...prev,
+          firstName: f,
+          lastName: l,
+          name: `${f}${l ? ` ${l}` : ''}`.trim(),
+          unit: unit.trim() || prev.unit,
+        };
+        saveLeaderProfile(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const switchStage = useCallback(
+    (nextStage: ScoutStage) => {
+      setLeader((prev) => {
+        if (!prev) return prev;
+        const wasDefaultUnit = prev.unit === `وحدة ${prev.stage}`;
+        const next: LeaderProfile = {
+          ...prev,
+          stage: nextStage,
+          unit: wasDefaultUnit ? `وحدة ${nextStage}` : prev.unit,
+        };
+        saveLeaderProfile(next);
+        return next;
+      });
+      const nextCfg: AnnualPlanConfig = { ...config, stage: nextStage };
+      setConfig(nextCfg);
+      persistRows(nextCfg, planItems);
+      setSelectedSession(null);
+      setSuggestions({});
+      setError(null);
+    },
+    [config, persistRows, planItems]
+  );
 
   const logout = useCallback(() => {
     clearLeaderProfile();
     setLeader(null);
     setSelectedSession(null);
+    setSuggestions({});
     setActiveView('annual');
   }, []);
 
@@ -166,10 +262,14 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateConfig = useCallback(
     (next: AnnualPlanConfig) => {
-      setConfig(next);
-      persistRows(next, planItems);
+      const lockedNext: AnnualPlanConfig = {
+        ...next,
+        stage: leader?.stage ?? next.stage,
+      };
+      setConfig(lockedNext);
+      persistRows(lockedNext, planItems);
     },
-    [persistRows, planItems]
+    [leader?.stage, persistRows, planItems]
   );
 
   const addRow = useCallback(() => {
@@ -210,6 +310,7 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         persistRows(config, filtered);
         return filtered;
       });
+      setSuggestions({});
     },
     [config, persistRows]
   );
@@ -226,6 +327,7 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         persistRows(config, renumbered);
         return renumbered;
       });
+      setSuggestions({});
     },
     [config, persistRows]
   );
@@ -234,34 +336,37 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setLoading((prev) => ({ ...prev, plan: true }));
     setError(null);
     try {
-      const rule = curricula[config.stage];
-      const pdfRef = resolveActivePdfReference(config.stage, pdfCurricula);
+      const lockedConfig: AnnualPlanConfig = { ...config, stage: activeStage };
+      const rule = curricula[activeStage];
+      const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
       const nextItems =
-        settings.engineMode === 'local'
-          ? mockGenerateAnnualPlan(config, rule, pdfRef)
-          : await apiGenerateAnnualPlan(config, rule, pdfRef);
+        settingsRef.current.engineMode === 'local'
+          ? mockGenerateAnnualPlan(lockedConfig, rule, pdfRef)
+          : await apiGenerateAnnualPlan(lockedConfig, rule, pdfRef);
 
       setPlanItems(nextItems);
+      setSuggestions({});
       setSelectedSession(null);
-      persistRows(config, nextItems);
+      persistRows(lockedConfig, nextItems);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر توليد البرنامج السنوي.');
     } finally {
       setLoading((prev) => ({ ...prev, plan: false }));
     }
-  }, [config, curricula, pdfCurricula, persistRows, settings.engineMode]);
+  }, [activeStage, config, curricula, pdfCurricula, persistRows]);
 
   const autoCompletePlan = useCallback(async () => {
     if (planItems.length === 0) return;
     setLoading((prev) => ({ ...prev, autoComplete: true }));
     setError(null);
     try {
-      const rule = curricula[config.stage];
-      const pdfRef = resolveActivePdfReference(config.stage, pdfCurricula);
+      const lockedConfig: AnnualPlanConfig = { ...config, stage: activeStage };
+      const rule = curricula[activeStage];
+      const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
       const aiRows =
-        settings.engineMode === 'local'
-          ? mockAutoCompletePlan(config, planItems, rule, pdfRef)
-          : await apiAutoCompletePlan(config, planItems, rule, pdfRef);
+        settingsRef.current.engineMode === 'local'
+          ? mockAutoCompletePlan(lockedConfig, planItems, rule, pdfRef)
+          : await apiAutoCompletePlan(lockedConfig, planItems, rule, pdfRef);
 
       const merged = planItems.map((orig, idx) => {
         const candidate = aiRows.find((r) => r.week === orig.week) ?? aiRows[idx];
@@ -275,25 +380,96 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       setPlanItems(merged);
-      persistRows(config, merged);
+      setSuggestions({});
+      persistRows(lockedConfig, merged);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر إكمال الفراغات.');
     } finally {
       setLoading((prev) => ({ ...prev, autoComplete: false }));
     }
-  }, [config, curricula, pdfCurricula, persistRows, planItems, settings.engineMode]);
+  }, [activeStage, config, curricula, pdfCurricula, persistRows, planItems]);
+
+  const suggestForPlan = useCallback(async () => {
+    if (planItems.length === 0) return;
+    setLoading((prev) => ({ ...prev, suggest: true }));
+    setError(null);
+    try {
+      const lockedConfig: AnnualPlanConfig = { ...config, stage: activeStage };
+      const rule = curricula[activeStage];
+      const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
+      const list =
+        settingsRef.current.engineMode === 'local'
+          ? mockSuggestPlan(planItems, rule, pdfRef)
+          : await apiSuggestPlan(lockedConfig, planItems, rule, pdfRef);
+
+      const mapped: Record<number, RowSuggestion> = {};
+      list.forEach((item, idx) => {
+        const matchedRow =
+          planItems.find((p) => p.week === item.week) ?? planItems[idx];
+        if (!matchedRow) return;
+        mapped[matchedRow.week] = {
+          week: matchedRow.week,
+          title: item.title,
+          coreSkill: item.coreSkill,
+        };
+      });
+      setSuggestions(mapped);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر جلب الاقتراحات الذكية.');
+    } finally {
+      setLoading((prev) => ({ ...prev, suggest: false }));
+    }
+  }, [activeStage, config, curricula, pdfCurricula, planItems]);
+
+  const applySuggestion = useCallback(
+    (index: number, mode: 'title' | 'coreSkill' | 'both' = 'both') => {
+      const targetRow = planItems[index];
+      if (!targetRow) return;
+      const suggestion = suggestions[targetRow.week];
+      if (!suggestion) return;
+
+      setPlanItems((prev) => {
+        const next = prev.map((row, idx) => {
+          if (idx !== index) return row;
+          return {
+            ...row,
+            title: mode === 'coreSkill' ? row.title : suggestion.title,
+            coreSkill: mode === 'title' ? row.coreSkill : suggestion.coreSkill,
+          };
+        });
+        persistRows(config, next);
+        return next;
+      });
+
+      setSuggestions((prev) => {
+        const next = { ...prev };
+        delete next[targetRow.week];
+        return next;
+      });
+    },
+    [config, persistRows, planItems, suggestions]
+  );
+
+  const dismissSuggestion = useCallback((week: number) => {
+    setSuggestions((prev) => {
+      const next = { ...prev };
+      delete next[week];
+      return next;
+    });
+  }, []);
 
   const importAnnualFromPdf = useCallback(
     async (file: File) => {
       setLoading((prev) => ({ ...prev, import: true }));
       setError(null);
       try {
+        const lockedConfig: AnnualPlanConfig = { ...config, stage: activeStage };
         const parsed = await extractTextFromPdf(file);
-        const rule = curricula[config.stage];
+        const rule = curricula[activeStage];
         const imported =
           settings.engineMode === 'local'
-            ? mockImportAnnualFromText(config, parsed.text, rule)
-            : await apiImportAnnualFromPdfText(config, parsed.text);
+            ? mockImportAnnualFromText(lockedConfig, parsed.text, rule)
+            : await apiImportAnnualFromPdfText(lockedConfig, parsed.text);
 
         if (imported.length === 0) {
           throw new Error('لم يتم العثور على حصص واضحة داخل ملف PDF.');
@@ -304,15 +480,16 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           week: idx + 1,
         }));
         setPlanItems(normalized);
+        setSuggestions({});
         setSelectedSession(null);
-        persistRows(config, normalized);
+        persistRows(lockedConfig, normalized);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'تعذّر استيراد البرنامج من PDF.');
       } finally {
         setLoading((prev) => ({ ...prev, import: false }));
       }
     },
-    [config, curricula, persistRows, settings.engineMode]
+    [activeStage, config, curricula, persistRows, settings.engineMode]
   );
 
   const importAnnualFromImage = useCallback(
@@ -325,7 +502,8 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             'استخراج الجدول من الصورة يتطلب الوضع المباشر (Live AI). فعّله من الإعدادات أو أدخل الجدول يدوياً.'
           );
         }
-        const imported = await apiImportAnnualFromImage(config, file);
+        const lockedConfig: AnnualPlanConfig = { ...config, stage: activeStage };
+        const imported = await apiImportAnnualFromImage(lockedConfig, file);
         if (imported.length === 0) {
           throw new Error('لم يتم التعرف على صفوف واضحة داخل الصورة.');
         }
@@ -334,54 +512,58 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           week: idx + 1,
         }));
         setPlanItems(normalized);
+        setSuggestions({});
         setSelectedSession(null);
-        persistRows(config, normalized);
+        persistRows(lockedConfig, normalized);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'تعذّر استيراد البرنامج من الصورة.');
       } finally {
         setLoading((prev) => ({ ...prev, import: false }));
       }
     },
-    [config, persistRows, settings.engineMode]
+    [activeStage, config, persistRows, settings.engineMode]
   );
 
   const generateSessionPack = useCallback(
-    async (item: AnnualPlanItem, forceRegenerate = false) => {
-      const key = getSessionCacheKey(config.stage, item);
-      if (!forceRegenerate && sessionCache[key]) {
+    async (item: AnnualPlanItem, forceRegenerate = false, customPrompt?: string) => {
+      const key = getSessionCacheKey(activeStage, item);
+      if (
+        !forceRegenerate &&
+        !customPrompt?.trim() &&
+        sessionCache[key] &&
+        sessionCache[key].generatedBy === 'gemini'
+      ) {
         return;
       }
 
       setLoading((prev) => ({ ...prev, session: true }));
       setError(null);
       try {
-        const rule = curricula[config.stage];
-        const pdfRef = resolveActivePdfReference(config.stage, pdfCurricula);
+        const rule = curricula[activeStage];
+        const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
         const leaderContext = leader ? `القائد ${leader.name} (${leader.unit})` : undefined;
-        const detail =
-          settings.engineMode === 'local'
-            ? mockGenerateSessionPack(config.stage, item, rule, pdfRef)
-            : await apiGenerateSessionPack(
-                config.stage,
-                config.goals,
-                item,
-                rule,
-                pdfRef,
-                leaderContext
-              );
+        const detail = await apiGenerateSessionPack(
+          activeStage,
+          config.goals,
+          item,
+          rule,
+          pdfRef,
+          leaderContext,
+          customPrompt?.trim() || undefined
+        );
 
         setSessionCache((prev) => {
-          const next = { ...prev, [key]: detail };
+          const next = { ...prev, [key]: { ...detail, generatedBy: 'gemini' as const } };
           saveSessionCache(next);
           return next;
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذّر تحميل تفاصيل الحصة.');
+        setError(err instanceof Error ? err.message : 'تعذّر توليد العرض عبر Gemini.');
       } finally {
         setLoading((prev) => ({ ...prev, session: false }));
       }
     },
-    [config.goals, config.stage, curricula, leader, pdfCurricula, sessionCache, settings.engineMode]
+    [activeStage, config.goals, curricula, leader, pdfCurricula, sessionCache]
   );
 
   const selectSession = useCallback((item: AnnualPlanItem) => {
@@ -395,42 +577,44 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const refineSession = useCallback(
-    async (instruction: string) => {
+    async (instruction: string): Promise<boolean> => {
       const trimmed = instruction.trim();
-      if (!trimmed || !selectedSession) return;
-      const key = getSessionCacheKey(config.stage, selectedSession);
+      if (!trimmed || !selectedSession) return false;
+      const key = getSessionCacheKey(activeStage, selectedSession);
       const currentDetail = sessionCache[key];
-      if (!currentDetail) return;
+      if (!currentDetail) return false;
 
       setLoading((prev) => ({ ...prev, refine: true }));
       setError(null);
       try {
-        const rule = curricula[config.stage];
-        const pdfRef = resolveActivePdfReference(config.stage, pdfCurricula);
-        const updatedDetail =
-          settings.engineMode === 'local'
-            ? mockRefineSession(currentDetail, trimmed)
-            : await apiRefineSession(
-                config.stage,
-                selectedSession,
-                currentDetail,
-                trimmed,
-                rule,
-                pdfRef
-              );
+        const rule = curricula[activeStage];
+        const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
+        const updatedDetail = await apiRefineSession(
+          activeStage,
+          selectedSession,
+          currentDetail,
+          trimmed,
+          rule,
+          pdfRef
+        );
 
         setSessionCache((prev) => {
-          const next = { ...prev, [key]: updatedDetail };
+          const next = {
+            ...prev,
+            [key]: { ...updatedDetail, generatedBy: 'gemini' as const },
+          };
           saveSessionCache(next);
           return next;
         });
+        return true;
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذّر تعديل الحصة.');
+        setError(err instanceof Error ? err.message : 'تعذّر تعديل الحصة عبر Gemini.');
+        return false;
       } finally {
         setLoading((prev) => ({ ...prev, refine: false }));
       }
     },
-    [config.stage, curricula, pdfCurricula, selectedSession, sessionCache, settings.engineMode]
+    [activeStage, curricula, pdfCurricula, selectedSession, sessionCache]
   );
 
   const saveCurriculum = useCallback((stage: ScoutStage, rule: CurriculumRule) => {
@@ -443,48 +627,84 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const runAnalysisAndStore = useCallback(
     async (
-      scope: CurriculumScope,
+      stage: ScoutStage,
       fileName: string,
       fileSize: number,
       pageCount: number,
-      extractedText: string
+      extractedText: string,
+      sections: PdfSectionChunk[],
+      base64Pdf?: string,
+      forceGemini = false
     ) => {
-      const referenceIndex =
-        settings.engineMode === 'local'
-          ? mockAnalyzeCurriculumPdf(scope, fileName, extractedText)
-          : await apiAnalyzeCurriculumPdf(scope, fileName, extractedText);
+      if (settingsRef.current.engineMode === 'local' && !forceGemini) {
+        if (!extractedText.trim()) {
+          throw new Error(
+            'ملف PDF مصور بدون طبقة نصية؛ تحليله يتطلب الاتصال بـ Gemini AI أو لصق النص يدوياً.'
+          );
+        }
+        const referenceIndex = mockAnalyzeCurriculumPdf(stage, fileName, extractedText);
+        const record: StoredPdfCurriculum = {
+          stage,
+          fileName,
+          fileSize,
+          pageCount,
+          uploadedAt: new Date().toISOString().slice(0, 10),
+          extractedText,
+          sections,
+          referenceIndex,
+          analyzedByAi: false,
+        };
+        setPdfCurricula((prev) => {
+          const next = { ...prev, [stage]: record };
+          savePdfCurricula(next);
+          return next;
+        });
+        return;
+      }
+
+      const analyzed = await apiAnalyzeCurriculumPdf(stage, fileName, extractedText, base64Pdf);
+      const finalSections =
+        analyzed.sections && analyzed.sections.length > 0 ? analyzed.sections : sections;
+      const finalExtractedText =
+        analyzed.extractedText && analyzed.extractedText.trim().length > 0
+          ? analyzed.extractedText
+          : extractedText;
 
       const record: StoredPdfCurriculum = {
-        scope,
+        stage,
         fileName,
         fileSize,
         pageCount,
         uploadedAt: new Date().toISOString().slice(0, 10),
-        extractedText,
-        referenceIndex,
+        extractedText: finalExtractedText,
+        sections: finalSections,
+        referenceIndex: analyzed.referenceIndex,
+        analyzedByAi: true,
       };
 
       setPdfCurricula((prev) => {
-        const next = { ...prev, [scope]: record };
+        const next = { ...prev, [stage]: record };
         savePdfCurricula(next);
         return next;
       });
     },
-    [settings.engineMode]
+    []
   );
 
   const uploadCurriculumPdf = useCallback(
-    async (scope: CurriculumScope, file: File) => {
+    async (file: File) => {
       setLoading((prev) => ({ ...prev, pdf: true }));
       setError(null);
       try {
         const parsed = await extractTextFromPdf(file);
         await runAnalysisAndStore(
-          scope,
+          activeStage,
           file.name,
           parsed.fileSize,
           parsed.pageCount,
-          parsed.text
+          parsed.text,
+          parsed.sections,
+          parsed.needsVisionAnalysis ? parsed.base64Pdf : undefined
         );
       } catch (err) {
         setError(err instanceof Error ? err.message : 'تعذّر قراءة ملف PDF.');
@@ -492,61 +712,76 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setLoading((prev) => ({ ...prev, pdf: false }));
       }
     },
-    [runAnalysisAndStore]
+    [activeStage, runAnalysisAndStore]
   );
 
   const indexCurriculumText = useCallback(
-    async (scope: CurriculumScope, title: string, text: string) => {
+    async (title: string, text: string): Promise<boolean> => {
       const clean = text.trim();
       if (clean.length < 20) {
-        setError('يرجى إدخال نص كافٍ من المنهج (20 حرفاً على الأقل) للتحليل.');
-        return;
+        setError('يرجى إدخال نص كافٍ من المنهاج (20 حرفاً على الأقل) للتحليل.');
+        return false;
       }
       setLoading((prev) => ({ ...prev, pdf: true }));
       setError(null);
       try {
-        const safeName = title.trim() || `منهج-${scope}.txt`;
-        await runAnalysisAndStore(scope, safeName, clean.length, 1, clean.slice(0, 45000));
+        const safeName = title.trim() || `منهاج-${activeStage}.txt`;
+        const bounded = clean.slice(0, 45000);
+        const sections = splitPastedTextIntoSections(bounded);
+        await runAnalysisAndStore(
+          activeStage,
+          safeName,
+          clean.length,
+          Math.max(1, sections.length),
+          bounded,
+          sections
+        );
+        return true;
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذّر تحليل نص المنهج.');
+        setError(err instanceof Error ? err.message : 'تعذّر تحليل نص المنهاج.');
+        return false;
       } finally {
         setLoading((prev) => ({ ...prev, pdf: false }));
       }
     },
-    [runAnalysisAndStore]
+    [activeStage, runAnalysisAndStore]
   );
 
-  const reanalyzeCurriculumPdf = useCallback(
-    async (scope: CurriculumScope) => {
-      const existing = pdfCurricula[scope];
-      if (!existing) return;
-      setLoading((prev) => ({ ...prev, pdf: true }));
-      setError(null);
-      try {
-        await runAnalysisAndStore(
-          scope,
-          existing.fileName,
-          existing.fileSize,
-          existing.pageCount,
-          existing.extractedText
-        );
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذّر إعادة تحليل المرجع.');
-      } finally {
-        setLoading((prev) => ({ ...prev, pdf: false }));
-      }
-    },
-    [pdfCurricula, runAnalysisAndStore]
-  );
+  const reanalyzeCurriculumPdf = useCallback(async () => {
+    const existing = pdfCurricula[activeStage];
+    if (!existing) return;
+    setLoading((prev) => ({ ...prev, pdf: true }));
+    setError(null);
+    try {
+      const sections =
+        existing.sections && existing.sections.length > 0
+          ? existing.sections
+          : splitPastedTextIntoSections(existing.extractedText);
+      await runAnalysisAndStore(
+        activeStage,
+        existing.fileName,
+        existing.fileSize,
+        existing.pageCount,
+        existing.extractedText,
+        sections,
+        undefined,
+        true
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر إعادة تحليل المرجع.');
+    } finally {
+      setLoading((prev) => ({ ...prev, pdf: false }));
+    }
+  }, [activeStage, pdfCurricula, runAnalysisAndStore]);
 
   const updateReferenceIndex = useCallback(
-    (scope: CurriculumScope, nextIndex: CurriculumReferenceIndex) => {
+    (nextIndex: CurriculumReferenceIndex) => {
       setPdfCurricula((prev) => {
-        const existing = prev[scope];
+        const existing = prev[activeStage];
         if (!existing) return prev;
         const next = {
           ...prev,
-          [scope]: {
+          [activeStage]: {
             ...existing,
             referenceIndex: nextIndex,
           },
@@ -555,71 +790,139 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return next;
       });
     },
-    []
+    [activeStage]
   );
 
-  const removeCurriculumPdf = useCallback((scope: CurriculumScope) => {
+  const removeCurriculumPdf = useCallback(() => {
     setPdfCurricula((prev) => {
       const next = { ...prev };
-      delete next[scope];
+      delete next[activeStage];
       savePdfCurricula(next);
       return next;
     });
-  }, []);
+  }, [activeStage]);
 
-  const saveActivity = useCallback(
-    (session: AnnualPlanItem, detail: SessionDetail) => {
-      const entry: SavedActivity = {
-        id: `${Date.now()}`,
-        stage: config.stage,
-        title: session.title || `حصة الأسبوع ${session.week}`,
-        coreSkill: session.coreSkill || 'مهارة كشفية',
-        savedAt: new Date().toISOString().slice(0, 10),
-        detail,
+  const sendCurriculumChat = useCallback(
+    async (question: string) => {
+      const trimmed = question.trim();
+      if (!trimmed || loading.chat) return;
+
+      const userMsg: ChatMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text: trimmed,
+        createdAt: new Date().toISOString(),
       };
-      setSavedActivities((prev) => {
-        const filtered = prev.filter(
-          (a) => !(a.title === entry.title && a.stage === entry.stage)
+
+      const prevStageHistory = chatHistory[activeStage] ?? [];
+      const withUser = [...prevStageHistory, userMsg];
+
+      setChatHistory((prev) => {
+        const next = { ...prev, [activeStage]: withUser };
+        saveChatHistory(next);
+        return next;
+      });
+
+      const pdfRef = resolveActivePdfReference(activeStage, pdfCurricula);
+      if (!pdfRef) {
+        const refusalMsg: ChatMessage = {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: STRICT_OUT_OF_CURRICULUM_REPLY,
+          grounded: false,
+          sources: [],
+          createdAt: new Date().toISOString(),
+        };
+        setChatHistory((prev) => {
+          const next = { ...prev, [activeStage]: [...withUser, refusalMsg] };
+          saveChatHistory(next);
+          return next;
+        });
+        return;
+      }
+
+      setError(null);
+      try {
+        let effectivePdfRef = pdfRef;
+
+        if (!pdfRef.analyzedByAi && pdfRef.extractedText.trim().length >= 20) {
+          setLoading((prev) => ({ ...prev, chat: true, chatPhase: 'analyzing' }));
+          const analyzed = await apiAnalyzeCurriculumPdf(
+            activeStage,
+            pdfRef.fileName,
+            pdfRef.extractedText
+          );
+          effectivePdfRef = {
+            ...pdfRef,
+            referenceIndex: analyzed.referenceIndex,
+            analyzedByAi: true,
+          };
+          setPdfCurricula((prev) => {
+            const next = { ...prev, [activeStage]: effectivePdfRef };
+            savePdfCurricula(next);
+            return next;
+          });
+        }
+
+        setLoading((prev) => ({ ...prev, chat: true, chatPhase: 'answering' }));
+        const reply = await apiSendCurriculumChat(
+          activeStage,
+          effectivePdfRef,
+          prevStageHistory,
+          trimmed
         );
-        const next = [entry, ...filtered];
-        saveSavedActivities(next);
-        return next;
-      });
+
+        const assistantMsg: ChatMessage = {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: reply.grounded ? reply.answer : STRICT_OUT_OF_CURRICULUM_REPLY,
+          grounded: Boolean(reply.grounded),
+          sources: reply.grounded && Array.isArray(reply.sources) ? reply.sources : [],
+          excerpts: reply.grounded && Array.isArray(reply.excerpts) ? reply.excerpts : [],
+          createdAt: new Date().toISOString(),
+        };
+
+        setChatHistory((prev) => {
+          const next = { ...prev, [activeStage]: [...withUser, assistantMsg] };
+          saveChatHistory(next);
+          return next;
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'تعذّر الحصول على رد من مساعد المنهاج عبر Gemini.'
+        );
+      } finally {
+        setLoading((prev) => ({ ...prev, chat: false, chatPhase: null }));
+      }
     },
-    [config.stage]
+    [activeStage, chatHistory, loading.chat, pdfCurricula]
   );
 
-  const loadSavedActivity = useCallback(
-    (activity: SavedActivity) => {
-      const syntheticItem: AnnualPlanItem = {
-        week: 1,
-        date: config.startDate,
-        title: activity.title,
-        coreSkill: activity.coreSkill,
-      };
-      const key = getSessionCacheKey(config.stage, syntheticItem);
-      setSessionCache((prev) => {
-        const next = { ...prev, [key]: activity.detail };
-        saveSessionCache(next);
-        return next;
-      });
-      setSelectedSession(syntheticItem);
-      setActiveView('annual');
-    },
-    [config.stage, config.startDate]
-  );
-
-  const deleteSavedActivity = useCallback((id: string) => {
-    setSavedActivities((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      saveSavedActivities(next);
+  const clearCurriculumChat = useCallback(() => {
+    setChatHistory((prev) => {
+      const next = { ...prev };
+      delete next[activeStage];
+      saveChatHistory(next);
       return next;
     });
-  }, []);
+  }, [activeStage]);
 
   const updateSettings = useCallback((partial: Partial<AppSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...partial };
+      settingsRef.current = next;
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setSettings((prev) => {
+      const next: AppSettings = {
+        ...prev,
+        theme: prev.theme === 'dark' ? 'light' : 'dark',
+      };
+      settingsRef.current = next;
       saveSettings(next);
       return next;
     });
@@ -634,7 +937,7 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sessionCache,
       curricula,
       pdfCurricula,
-      savedActivities,
+      chatHistory,
       settings,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -648,19 +951,25 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-  }, [config, curricula, leader, pdfCurricula, planItems, savedActivities, sessionCache, settings]);
+  }, [chatHistory, config, curricula, leader, pdfCurricula, planItems, sessionCache, settings]);
 
   const resetWorkspace = useCallback(() => {
     clearAllWorkspaceData();
     setLeader(null);
     setConfig(DEFAULT_CONFIG);
     setPlanItems(createStarterRows(DEFAULT_CONFIG.startDate, 4));
+    setSuggestions({});
     setSelectedSession(null);
     setSessionCache({});
     setCurricula(DEFAULT_CURRICULA);
     setPdfCurricula({});
-    setSavedActivities(DEFAULT_SAVED_ACTIVITIES);
-    setSettings({ engineMode: 'live' });
+    setChatHistory({});
+    setSettings((prev) => {
+      const next: AppSettings = { engineMode: 'live', theme: prev.theme };
+      settingsRef.current = next;
+      saveSettings(next);
+      return next;
+    });
     setActiveView('annual');
     setError(null);
   }, []);
@@ -673,17 +982,19 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       activeView,
       config,
       planItems,
+      suggestions,
       selectedSession,
       sessionCache,
       curricula,
       pdfCurricula,
-      savedActivities,
+      chatHistory,
       settings,
       loading,
       error,
     }),
     [
       activeView,
+      chatHistory,
       config,
       curricula,
       error,
@@ -691,16 +1002,18 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       loading,
       pdfCurricula,
       planItems,
-      savedActivities,
       selectedSession,
       sessionCache,
       settings,
+      suggestions,
     ]
   );
 
   const actions: KashafActions = useMemo(
     () => ({
       login,
+      updateLeaderProfile,
+      switchStage,
       logout,
       setView,
       updateConfig,
@@ -710,6 +1023,9 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       moveRow,
       generateAnnualPlan,
       autoCompletePlan,
+      suggestForPlan,
+      applySuggestion,
+      dismissSuggestion,
       importAnnualFromPdf,
       importAnnualFromImage,
       selectSession,
@@ -722,28 +1038,29 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       reanalyzeCurriculumPdf,
       updateReferenceIndex,
       removeCurriculumPdf,
-      saveActivity,
-      loadSavedActivity,
-      deleteSavedActivity,
+      sendCurriculumChat,
+      clearCurriculumChat,
       updateSettings,
+      toggleTheme,
       exportData,
       resetWorkspace,
       clearError,
     }),
     [
       addRow,
+      applySuggestion,
       autoCompletePlan,
+      clearCurriculumChat,
       clearError,
       closeSession,
       deleteRow,
-      deleteSavedActivity,
+      dismissSuggestion,
       exportData,
       generateAnnualPlan,
       generateSessionPack,
       importAnnualFromImage,
       importAnnualFromPdf,
       indexCurriculumText,
-      loadSavedActivity,
       login,
       logout,
       moveRow,
@@ -751,11 +1068,15 @@ export const KashafProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       refineSession,
       removeCurriculumPdf,
       resetWorkspace,
-      saveActivity,
       saveCurriculum,
       selectSession,
+      sendCurriculumChat,
       setView,
+      suggestForPlan,
+      switchStage,
+      toggleTheme,
       updateConfig,
+      updateLeaderProfile,
       updateReferenceIndex,
       updateRow,
       updateSettings,

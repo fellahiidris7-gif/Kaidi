@@ -1,17 +1,33 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
-    --kashaf-canvas: #FAF9F6;
+    --kashaf-canvas: #F6F7F5;
     --kashaf-surface: #FFFFFF;
-    --kashaf-surface-muted: #F3F0E9;
-    --kashaf-teal: #0A4A4A;
-    --kashaf-teal-hover: #073838;
-    --kashaf-beige: #E4CEA8;
-    --kashaf-beige-soft: #F5EEDD;
-    --kashaf-ink: #161B1B;
-    --kashaf-ink-muted: #5A6464;
-    --kashaf-border: #E5E2DA;
+    --kashaf-surface-sub: #EEF1EE;
+    --kashaf-border: #DDE2DD;
+    --kashaf-teal: #0B5252;
+    --kashaf-teal-hover: #083F3F;
+    --kashaf-sand: #9E6B24;
+    --kashaf-sand-soft: #F3EAD7;
+    --kashaf-ink: #111816;
+    --kashaf-ink-muted: #54615D;
+    color-scheme: light;
+  }
+
+  .dark {
+    --kashaf-canvas: #0B0F13;
+    --kashaf-surface: #121820;
+    --kashaf-surface-sub: #18212B;
+    --kashaf-border: rgba(255, 255, 255, 0.09);
+    --kashaf-teal: #127A7A;
+    --kashaf-teal-hover: #169494;
+    --kashaf-sand: #E4CEA8;
+    --kashaf-sand-soft: rgba(228, 206, 168, 0.12);
+    --kashaf-ink: #F1F5F3;
+    --kashaf-ink-muted: #93A19D;
+    color-scheme: dark;
   }
 
   html {
@@ -28,6 +44,16 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+    opacity: 0.7;
+  }
+
+  .dark input[type="date"]::-webkit-calendar-picker-indicator {
+    filter: invert(0.85);
+    opacity: 0.85;
   }
 }
 

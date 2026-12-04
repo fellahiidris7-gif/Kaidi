@@ -49,6 +49,70 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function isTransientAiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('429')
+  );
+}
+
+async function callGeminiWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: unknown;
+    systemInstruction: string;
+    responseSchema: Record<string, unknown>;
+  }
+) {
+  const baseConfig = {
+    systemInstruction: params.systemInstruction,
+    responseMimeType: 'application/json',
+    responseSchema: params.responseSchema,
+  };
+
+  try {
+    return await ai.models.generateContent({
+      model: MODEL_NAME,
+      contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+      config: {
+        ...baseConfig,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+  } catch (primaryErr) {
+    console.error('[Gemini primaryErr]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
+    if (!isTransientAiError(primaryErr)) {
+      throw primaryErr;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+        config: baseConfig,
+      });
+    } catch (fallbackErr) {
+      console.error('[Gemini fallbackErr]', fallbackErr instanceof Error ? fallbackErr.message : fallbackErr);
+      if (!isTransientAiError(fallbackErr)) {
+        throw primaryErr;
+      }
+      await new Promise((r) => setTimeout(r, 900));
+      return await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+        config: {
+          ...baseConfig,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    }
+  }
+}
+
 function getReadableError(err: unknown): { status: number; message: string } {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
@@ -57,15 +121,141 @@ function getReadableError(err: unknown): { status: number; message: string } {
       message: 'مفتاح API غير صالح أو لا يملك الصلاحية. يرجى مراجعة إعدادات Secrets.',
     };
   }
+  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
+    return {
+      status: 503,
+      message:
+        'تشهد خدمة الذكاء الاصطناعي ضغطاً مؤقتاً حالياً. أعد المحاولة بعد ثوانٍ أو بدّل للمحرك المحلي.',
+    };
+  }
   if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
     return {
       status: 429,
-      message: 'تم تجاوز حد الطلبات مؤقتاً. يرجى المحاولة بعد قليل.',
+      message: 'تم تجاوز حد الطلبات مؤقتاً. يرجى المحاولة بعد قليل أو استخدام المحرك المحلي.',
     };
   }
   return {
     status: 500,
-    message: msg || 'حدث خطأ أثناء الاتصال بالنموذج الذكي.',
+    message: msg.length < 180 ? msg : 'حدث خطأ أثناء الاتصال بالنموذج الذكي.',
+  };
+}
+
+function safeParseJson<T>(rawText: string | undefined, fallback: T): T {
+  const cleaned = (rawText ?? '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return fallback;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+const SLIDE_LAYOUT_ORDER: NonNullable<SessionDetail['slides'][number]['layout']>[] = [
+  'cover',
+  'warmup',
+  'objectives',
+  'concept',
+  'steps',
+  'activity',
+  'challenge',
+  'values',
+  'closing',
+];
+
+function sanitizeSessionDetail(
+  raw: Partial<SessionDetail>,
+  safeTitle: string,
+  safeSkill: string
+): SessionDetail {
+  const techCard = {
+    objectives:
+      Array.isArray(raw.techCard?.objectives) && raw.techCard.objectives.length > 0
+        ? raw.techCard.objectives.map((s) => String(s)).filter(Boolean)
+        : [`فهم وتطبيق ${safeSkill}`, `إتقان مهارات حصة ${safeTitle} عملياً`],
+    duration:
+      typeof raw.techCard?.duration === 'string' && raw.techCard.duration.trim()
+        ? raw.techCard.duration.trim()
+        : '90 دقيقة',
+    tools:
+      Array.isArray(raw.techCard?.tools) && raw.techCard.tools.length > 0
+        ? raw.techCard.tools.map((s) => String(s)).filter(Boolean)
+        : ['بطاقات نشاط', 'أدوات التطبيق الكشفي', 'دفتر الطليعة'],
+    values:
+      Array.isArray(raw.techCard?.values) && raw.techCard.values.length > 0
+        ? raw.techCard.values.map((s) => String(s)).filter(Boolean)
+        : ['التعاون والعمل الجماعي', 'المسؤولية والانضباط'],
+  };
+
+  const timeline =
+    Array.isArray(raw.timeline) && raw.timeline.length > 0
+      ? raw.timeline.map((row) => ({
+          min: typeof row?.min === 'string' && row.min.trim() ? row.min.trim() : '15 د',
+          activity:
+            typeof row?.activity === 'string' && row.activity.trim()
+              ? row.activity.trim()
+              : safeTitle,
+          role:
+            typeof row?.role === 'string' && row.role.trim()
+              ? row.role.trim()
+              : 'القائد يوجه والعرفاء ينسقون الطلائع',
+        }))
+      : [
+          { min: '0-15 د', activity: 'تجمع وافتتاح وكسر جليد', role: 'القائد يرحب ويهيئ المجموعة' },
+          { min: '15-45 د', activity: `تطبيق ${safeSkill}`, role: 'شرح وتطبيق عملي مباشر' },
+          { min: '45-80 د', activity: `تحدي ${safeTitle}`, role: 'منافسة وتقييم بين الطلائع' },
+          { min: '80-90 د', activity: 'خلاصة وترديد الوعد', role: 'تثبيت القيم وصيحة الختام' },
+        ];
+
+  const rawSlides = Array.isArray(raw.slides) ? raw.slides : [];
+  const slides = rawSlides
+    .filter((s) => s && (typeof s.title === 'string' || Array.isArray(s.bullets)))
+    .map((s, idx) => {
+      const validLayout = SLIDE_LAYOUT_ORDER.includes(
+        s.layout as NonNullable<SessionDetail['slides'][number]['layout']>
+      )
+        ? (s.layout as NonNullable<SessionDetail['slides'][number]['layout']>)
+        : SLIDE_LAYOUT_ORDER[idx % SLIDE_LAYOUT_ORDER.length];
+      return {
+        layout: validLayout,
+        title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : safeTitle,
+        bullets:
+          Array.isArray(s.bullets) && s.bullets.length > 0
+            ? s.bullets.map((b) => String(b)).filter(Boolean)
+            : [`محور تطبيقي في ${safeSkill}`],
+        visualHint:
+          typeof s.visualHint === 'string' && s.visualHint.trim()
+            ? s.visualHint.trim()
+            : 'عرض بصري مبسط يوضح خطوات النشاط',
+        speakerNote: typeof s.speakerNote === 'string' ? s.speakerNote.trim() : '',
+      };
+    });
+
+  const curriculumRefs = Array.isArray(raw.curriculumRefs)
+    ? raw.curriculumRefs.map((r) => String(r).trim()).filter(Boolean)
+    : [];
+
+  return {
+    techCard,
+    timeline,
+    slides:
+      slides.length > 0
+        ? slides
+        : [
+            {
+              layout: 'cover',
+              title: safeTitle,
+              bullets: [safeSkill, 'حصة كشفية تفاعلية مبنية على المنهاج'],
+              visualHint: 'شعار الوحدة الكشفية مع عنوان الحصة',
+              speakerNote: 'افتتح الحصة بحماس وعرّف الكشافين بالهدف الرئيسي.',
+            },
+          ],
+    curriculumRefs,
+    generatedBy: 'gemini',
   };
 }
 
@@ -126,7 +316,8 @@ const SESSION_SCHEMA = {
         properties: {
           layout: {
             type: Type.STRING,
-            description: 'نوع التخطيط بالضبط حسب الترتيب: cover ثم objectives ثم steps ثم challenge ثم closing.',
+            description:
+              'نوع التخطيط حسب الترتيب: cover ثم warmup ثم objectives ثم concept ثم steps ثم activity ثم challenge ثم values ثم closing.',
           },
           title: {
             type: Type.STRING,
@@ -135,7 +326,7 @@ const SESSION_SCHEMA = {
           bullets: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: '3 نقاط قصيرة وممتعة مناسبة للفئة العمرية.',
+            description: '3 إلى 4 نقاط قصيرة وممتعة مناسبة للفئة العمرية.',
           },
           visualHint: {
             type: Type.STRING,
@@ -143,12 +334,18 @@ const SESSION_SCHEMA = {
           },
           speakerNote: {
             type: Type.STRING,
-            description: 'ملاحظة قصيرة جداً للقائد أثناء تقديم الشريحة.',
+            description: 'ملاحظة قصيرة ومفيدة للقائد أثناء تقديم الشريحة.',
           },
         },
         required: ['layout', 'title', 'bullets', 'visualHint', 'speakerNote'],
       },
-      description: 'بالضبط 5 شرائح عرض احترافية مرتبة: cover, objectives, steps, challenge, closing.',
+      description:
+        'من 8 إلى 9 شرائح عرض احترافية متكاملة بالترتيب: cover, warmup, objectives, concept, steps, activity, challenge, values, closing.',
+    },
+    curriculumRefs: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'عناوين المحاور أو الصفحات من المنهاج المرفق التي استُند إليها في إعداد العرض (2-4 عناصر).',
     },
   },
   required: ['techCard', 'timeline', 'slides'],
@@ -212,32 +409,104 @@ const CURRICULUM_INDEX_SCHEMA = {
 };
 
 const app = express();
-app.use(express.json({ limit: '8mb' }));
+app.use(express.json({ limit: '16mb' }));
+
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
 
 app.post('/api/curriculum/analyze', async (req: Request, res: Response) => {
   try {
-    const { scope, fileName, textExcerpt } = req.body as {
+    const { scope, fileName, textExcerpt, pdfBase64 } = req.body as {
       scope?: string;
       fileName?: string;
       textExcerpt?: string;
+      pdfBase64?: string;
     };
 
-    if (!textExcerpt || textExcerpt.trim().length < 20) {
-      res.status(400).json({ error: 'نص المنهج قصير جداً للتحليل.' });
+    const hasText = Boolean(textExcerpt && textExcerpt.trim().length >= 20);
+    const hasBinary = Boolean(pdfBase64 && pdfBase64.length > 50);
+
+    if (!hasText && !hasBinary) {
+      res.status(400).json({ error: 'نص المنهج قصير جداً أو غير قابل للقراءة للتحليل.' });
       return;
     }
 
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
-      contents: `النطاق: ${scope || 'عام'} | اسم الملف: ${fileName || 'منهج.pdf'}\nمقتطف المنهج:\n${textExcerpt.slice(0, 12000)}`,
-      config: {
+
+    if (hasBinary && !hasText) {
+      const visionSchema = {
+        type: Type.OBJECT,
+        properties: {
+          ...CURRICULUM_INDEX_SCHEMA.properties,
+          extractedSummarySections: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                ref: { type: Type.STRING, description: 'مرجع الصفحة أو القسم مثل: صفحة 1 أو محور 1' },
+                text: { type: Type.STRING, description: 'النص المستخرج والمفرغ بدقة من هذا الجزء.' },
+              },
+              required: ['ref', 'text'],
+            },
+            description: 'أهم 6 إلى 12 قسماً مفصلاً من محتوى ملف PDF لتمكين البحث والإجابة الدقيقة لاحقاً.',
+          },
+        },
+        required: [...CURRICULUM_INDEX_SCHEMA.required, 'extractedSummarySections'],
+      };
+
+      const response = await callGeminiWithFallback(ai, {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'application/pdf',
+                data: pdfBase64!,
+              },
+            },
+            {
+              text: `اقرأ ملف المنهاج الكشفي المرفق لمرحلة (${scope || 'عام'}) واسمه (${fileName || 'منهاج.pdf'}). استخرج الفهرس المرجعي الكامل (المحاور، المهارات، القيم، الضوابط، الملخص) بالإضافة إلى أهم الأقسام المفرغة نصياً بدقة في JSON.`,
+            },
+          ],
+        },
         systemInstruction:
-          'أنت خبير مناهج كشفية. استخلص فهرساً مرجعياً مضغوطاً وموجزاً جداً من النص المرفق بصيغة JSON فقط لاستخدامه كمرجع لاحق دون إطالة.',
-        responseMimeType: 'application/json',
-        responseSchema: CURRICULUM_INDEX_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+          'أنت خبير مناهج كشفية. اقرأ ملف PDF المرفق بدقة (حتى لو كان مصوراً) واستخلص فهرساً مرجعياً مضغوطاً وأقساماً نصية دقيقة من محتوى الملف فقط بصيغة JSON.',
+        responseSchema: visionSchema,
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        themes?: string[];
+        skills?: string[];
+        values?: string[];
+        keyRules?: string[];
+        summaryNote?: string;
+        extractedSummarySections?: Array<{ ref: string; text: string }>;
+      };
+
+      const sections = Array.isArray(parsed.extractedSummarySections)
+        ? parsed.extractedSummarySections
+        : [];
+      const extractedText = sections.map((s) => `${s.ref}: ${s.text}`).join('\n\n');
+
+      res.json({
+        referenceIndex: {
+          themes: parsed.themes || [],
+          skills: parsed.skills || [],
+          values: parsed.values || [],
+          keyRules: parsed.keyRules || [],
+          summaryNote: parsed.summaryNote || '',
+        },
+        sections,
+        extractedText,
+      });
+      return;
+    }
+
+    const response = await callGeminiWithFallback(ai, {
+      contents: `النطاق: ${scope || 'عام'} | اسم الملف: ${fileName || 'منهج.pdf'}\nمقتطف المنهج:\n${(textExcerpt || '').slice(0, 14000)}`,
+      systemInstruction:
+        'أنت خبير مناهج كشفية. استخلص فهرساً مرجعياً مضغوطاً ودقيقاً من النص المرفق بصيغة JSON فقط لاستخدامه كمرجع لاحق دون إطالة.',
+      responseSchema: CURRICULUM_INDEX_SCHEMA,
     });
 
     const parsed = JSON.parse((response.text ?? '{}').trim());
@@ -280,15 +549,10 @@ app.post('/api/annual-plan', async (req: Request, res: Response) => {
         : '';
 
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await callGeminiWithFallback(ai, {
       contents: `أنشئ خطة برنامج سنوي من ${count} حصص أسبوعية تبدأ من تاريخ ${safeStartDate}. الأهداف السنوية: ${safeGoals}.${skillsHint}${ground ? `\nمرجع المنهج المعتمد: ${ground}` : ''}`,
-      config: {
-        systemInstruction: `أنت خبير مناهج كشفية عربية. ${rule} التزم بالمرجع المعتمد إن وُجد، وبإيجاز شديد دون أي شروحات خارج JSON.`,
-        responseMimeType: 'application/json',
-        responseSchema: ANNUAL_PLAN_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+      systemInstruction: `أنت خبير مناهج كشفية عربية. ${rule} التزم بالمرجع المعتمد إن وُجد، وبإيجاز شديد دون أي شروحات خارج JSON.`,
+      responseSchema: ANNUAL_PLAN_SCHEMA,
     });
 
     const parsed = JSON.parse((response.text ?? '[]').trim()) as AnnualPlanItem[];
@@ -324,19 +588,167 @@ app.post('/api/annual-plan/autocomplete', async (req: Request, res: Response) =>
     const rule = (curriculumRule || '').trim() || STAGE_CURRICULUM_RULES[stage];
     const ground = (referenceGround || '').trim();
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await callGeminiWithFallback(ai, {
       contents: `الأهداف: ${goals || 'تكوين كشفي متوازن'}${ground ? `\nمرجع المنهج: ${ground}` : ''}\nالجدول الحالي JSON:\n${JSON.stringify(minimalRows)}`,
-      config: {
-        systemInstruction: `أنت مساعد تخطيط كشفي. ${rule} أكمل الحقول الفارغة فقط ("") في الجدول استناداً إلى مرجع المنهج وبشكل متناسق مع ما كتبه القائد. لا تغيّر أي عنوان أو مهارة مكتوبة مسبقاً، وأعد المصفوفة كاملة بصيغة JSON موجزة.`,
-        responseMimeType: 'application/json',
-        responseSchema: ANNUAL_PLAN_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+      systemInstruction: `أنت مساعد تخطيط كشفي. ${rule} أكمل الحقول الفارغة فقط ("") في الجدول استناداً إلى مرجع المنهج وبشكل متناسق مع ما كتبه القائد. لا تغيّر أي عنوان أو مهارة مكتوبة مسبقاً، وأعد المصفوفة كاملة بصيغة JSON موجزة.`,
+      responseSchema: ANNUAL_PLAN_SCHEMA,
     });
 
     const parsed = JSON.parse((response.text ?? '[]').trim()) as AnnualPlanItem[];
     res.json({ plan: parsed });
+  } catch (err) {
+    const { status, message } = getReadableError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+app.post('/api/annual-plan/suggest', async (req: Request, res: Response) => {
+  try {
+    const { stage, goals, rows, curriculumRule, referenceGround } = req.body as {
+      stage?: ScoutStage;
+      goals?: string;
+      rows?: AnnualPlanItem[];
+      curriculumRule?: string;
+      referenceGround?: string;
+    };
+
+    if (!stage || !STAGE_CURRICULUM_RULES[stage] || !Array.isArray(rows) || rows.length === 0) {
+      res.status(400).json({ error: 'يرجى توفير صفوف الجدول والمرحلة لتقديم اقتراحات.' });
+      return;
+    }
+
+    const minimalRows = rows.map((r) => ({
+      week: r.week,
+      title: r.title || '',
+      coreSkill: r.coreSkill || '',
+    }));
+
+    const rule = (curriculumRule || '').trim() || STAGE_CURRICULUM_RULES[stage];
+    const ground = (referenceGround || '').trim();
+    const ai = getAiClient();
+    const response = await callGeminiWithFallback(ai, {
+      contents: `الأهداف: ${goals || 'تكوين كشفي متوازن'}${ground ? `\nمرجع المنهاج: ${ground}` : ''}\nالصفوف الحالية JSON:\n${JSON.stringify(minimalRows)}`,
+      systemInstruction: `أنت مستشار كشفي لمرحلة ${stage} فقط. ${rule} قدّم اقتراحاً موجزاً لكل أسبوع (عنوان حصة ومهارة أساسية) متناغماً مع مرجع المنهاج وسياق الجدول دون تكرار.`,
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            week: { type: Type.INTEGER },
+            title: { type: Type.STRING },
+            coreSkill: { type: Type.STRING },
+          },
+          required: ['week', 'title', 'coreSkill'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '[]').trim()) as Array<{
+      week: number;
+      title: string;
+      coreSkill: string;
+    }>;
+    res.json({ suggestions: parsed });
+  } catch (err) {
+    const { status, message } = getReadableError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
+const CURRICULUM_CHAT_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    answer: {
+      type: Type.STRING,
+      description:
+        'إجابة دقيقة وموجزة مستخرجة حصرياً من نصوص المنهاج المرفقة، أو عبارة الرفض الحرفية إذا لم ترد المعلومة.',
+    },
+    grounded: {
+      type: Type.BOOLEAN,
+      description: 'true فقط إذا كانت الإجابة موجودة صراحة في النصوص المرفقة، وfalse إذا كانت غير واردة.',
+    },
+    sources: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'مراجع الصفحات أو الأقسام التي استُخرجت منها الإجابة (مثل: صفحة 3). فارغة إذا grounded=false.',
+    },
+  },
+  required: ['answer', 'grounded', 'sources'],
+};
+
+app.post('/api/curriculum/chat', async (req: Request, res: Response) => {
+  try {
+    const { stage, fileName, compactIndex, matchedExcerpts, curriculumDigest, history, question } =
+      req.body as {
+        stage?: ScoutStage;
+        fileName?: string;
+        compactIndex?: string;
+        matchedExcerpts?: Array<{ ref: string; text: string }>;
+        curriculumDigest?: string;
+        history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+        question?: string;
+      };
+
+    if (!stage || !STAGE_CURRICULUM_RULES[stage] || !question?.trim()) {
+      res.status(400).json({ error: 'يرجى كتابة سؤال واضح.' });
+      return;
+    }
+
+    if (
+      !compactIndex &&
+      !curriculumDigest &&
+      (!Array.isArray(matchedExcerpts) || matchedExcerpts.length === 0)
+    ) {
+      res.json({
+        reply: {
+          answer: 'هذه المعلومة غير واردة في المنهاج المرفق لهذه المرحلة.',
+          grounded: false,
+          sources: [],
+        },
+      });
+      return;
+    }
+
+    const excerptBlock = (matchedExcerpts || [])
+      .map((ex) => `[${ex.ref}]: ${ex.text}`)
+      .join('\n\n');
+
+    const recentHistory = (history || [])
+      .slice(-4)
+      .map((m) => `${m.role === 'user' ? 'القائد' : 'المساعد'}: ${m.text}`)
+      .join('\n');
+
+    const ai = getAiClient();
+    const response = await callGeminiWithFallback(ai, {
+      contents: `المرحلة المقفلة: ${stage} | الملف: ${fileName || 'منهاج المرحلة'}\nالفهرس المرجعي المحلل:\n${compactIndex || ''}\n\nالمقتطفات المسترجعة ذات الصلة من صفحات الملف:\n${excerptBlock}${curriculumDigest ? `\n\nنظرة شاملة من نصوص المنهاج:\n${curriculumDigest}` : ''}${recentHistory ? `\n\nسياق المحادثة الأخير:\n${recentHistory}` : ''}\n\nسؤال القائد: ${question.trim()}`,
+      systemInstruction: `أنت مساعد منهاج كشفي ذكي يعمل بـ Gemini لمرحلة (${stage}) فقط. مهمتك تحليل النصوص المرفقة أعلاه (الفهرس المرجعي + المقتطفات المسترجعة + نظرة المنهاج الشاملة) والإجابة بدقة ووضوح من محتواها فقط. إذا وردت المعلومة صراحة أو ضمنياً في هذه النصوص (أو كان السؤال يطلب تلخيصاً أو شرحاً لمحور أو مهارة أو ضابط من المنهاج)، قدّم إجابة عملية منظمة واذكر أرقام الصفحات أو الأقسام في sources مع grounded=true. يُمنع جلب معلومات خارجية غير موجودة في النصوص المرفقة؛ وإذا لم ترد المعلومة نهائياً في أي جزء مرفق، اجعل grounded=false وأعد حرفياً: "هذه المعلومة غير واردة في المنهاج المرفق لهذه المرحلة."`,
+      responseSchema: CURRICULUM_CHAT_SCHEMA,
+    });
+
+    const parsed = safeParseJson<{
+      answer?: string;
+      grounded?: boolean;
+      sources?: string[];
+    }>(response.text, {
+      answer: 'هذه المعلومة غير واردة في المنهاج المرفق لهذه المرحلة.',
+      grounded: false,
+      sources: [],
+    });
+
+    const finalReply = {
+      answer:
+        parsed.grounded && typeof parsed.answer === 'string' && parsed.answer.trim()
+          ? parsed.answer.trim()
+          : 'هذه المعلومة غير واردة في المنهاج المرفق لهذه المرحلة.',
+      grounded: Boolean(parsed.grounded && parsed.answer?.trim()),
+      sources:
+        parsed.grounded && Array.isArray(parsed.sources) && parsed.sources.length > 0
+          ? parsed.sources
+          : parsed.grounded && matchedExcerpts?.length
+          ? [matchedExcerpts[0].ref]
+          : [],
+    };
+    res.json({ reply: finalReply });
   } catch (err) {
     const { status, message } = getReadableError(err);
     res.status(status).json({ error: message });
@@ -362,16 +774,11 @@ app.post('/api/annual-plan/import', async (req: Request, res: Response) => {
         : new Date().toISOString().slice(0, 10);
 
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await callGeminiWithFallback(ai, {
       contents: `المرحلة: ${stage || 'كشاف'} | تاريخ مرجعي للانطلاق إذا غابت التواريخ: ${safeStart}\nنص البرنامج السنوي المستخرج:\n${textExcerpt.slice(0, 14000)}`,
-      config: {
-        systemInstruction:
-          'أنت محلل جداول كشفية. استخرج جميع الحصص الأسبوعية من النص المرفق بصيغة JSON [{week, date, title, coreSkill}] مع ترقيم الأسابيع بدءاً من 1 وتنسيق التاريخ YYYY-MM-DD.',
-        responseMimeType: 'application/json',
-        responseSchema: ANNUAL_PLAN_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+      systemInstruction:
+        'أنت محلل جداول كشفية. استخرج جميع الحصص الأسبوعية من النص المرفق بصيغة JSON [{week, date, title, coreSkill}] مع ترقيم الأسابيع بدءاً من 1 وتنسيق التاريخ YYYY-MM-DD.',
+      responseSchema: ANNUAL_PLAN_SCHEMA,
     });
 
     const parsed = JSON.parse((response.text ?? '[]').trim()) as AnnualPlanItem[];
@@ -402,8 +809,7 @@ app.post('/api/annual-plan/import-image', async (req: Request, res: Response) =>
         : new Date().toISOString().slice(0, 10);
 
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
+    const response = await callGeminiWithFallback(ai, {
       contents: {
         parts: [
           {
@@ -417,13 +823,9 @@ app.post('/api/annual-plan/import-image', async (req: Request, res: Response) =>
           },
         ],
       },
-      config: {
-        systemInstruction:
-          'أنت خبير قراءة جداول كشفية عربية مصورة أو مكتوبة بخط اليد. استخرج الحصص بدقة وإيجاز في JSON فقط.',
-        responseMimeType: 'application/json',
-        responseSchema: ANNUAL_PLAN_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+      systemInstruction:
+        'أنت خبير قراءة جداول كشفية عربية مصورة أو مكتوبة بخط اليد. استخرج الحصص بدقة وإيجاز في JSON فقط.',
+      responseSchema: ANNUAL_PLAN_SCHEMA,
     });
 
     const parsed = JSON.parse((response.text ?? '[]').trim()) as AnnualPlanItem[];
@@ -436,37 +838,50 @@ app.post('/api/annual-plan/import-image', async (req: Request, res: Response) =>
 
 app.post('/api/session', async (req: Request, res: Response) => {
   try {
-    const { stage, goals, session, curriculumRule, referenceGround, leaderContext } = req.body as {
+    const {
+      stage,
+      goals,
+      session,
+      curriculumRule,
+      referenceGround,
+      leaderContext,
+      customPrompt,
+    } = req.body as {
       stage?: ScoutStage;
       goals?: string;
       session?: AnnualPlanItem;
       curriculumRule?: string;
       referenceGround?: string;
       leaderContext?: string;
+      customPrompt?: string;
     };
 
-    if (!stage || !STAGE_CURRICULUM_RULES[stage] || !session?.title) {
+    if (!stage || !STAGE_CURRICULUM_RULES[stage] || !session) {
       res.status(400).json({ error: 'بيانات الحصة أو المرحلة غير مكتملة.' });
       return;
     }
 
+    const safeTitle =
+      (session.title || '').trim() ||
+      (session.coreSkill?.trim()
+        ? `ورشة ${session.coreSkill.trim()}`
+        : `حصة الأسبوع ${session.week || 1}`);
+    const safeSkill = (session.coreSkill || '').trim() || 'المهارات الكشفية الأساسية';
     const rule = (curriculumRule || '').trim() || STAGE_CURRICULUM_RULES[stage];
     const presentationStyle = STAGE_PRESENTATION_STYLE[stage];
     const ground = (referenceGround || '').trim();
+    const directive = (customPrompt || '').trim();
+
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
-      contents: `${leaderContext ? `بيانات القائد والوحدة: ${leaderContext}\n` : ''}الأسبوع ${session.week} (${session.date}) | عنوان الحصة: ${session.title} | المهارة الأساسية: ${session.coreSkill} | أهداف البرنامج: ${goals || 'تكوين كشفي متوازن'}${ground ? `\nمرجع المنهج: ${ground}` : ''}`,
-      config: {
-        systemInstruction: `أنت محلل ومصمم عروض كشفية محترف. ${rule} ${presentationStyle} التزم بمرجع المنهج إن وُجد. أنشئ بطاقة تقنية موجزة، وتوزيعاً زمنياً واقعياً (90 دقيقة)، وعرضاً تقديمياً احترافياً ممتعاً من 5 شرائح بالضبط بالترتيب: cover, objectives, steps, challenge, closing.`,
-        responseMimeType: 'application/json',
-        responseSchema: SESSION_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+    const response = await callGeminiWithFallback(ai, {
+      contents: `${leaderContext ? `بيانات القائد والوحدة: ${leaderContext}\n` : ''}الأسبوع ${session.week} (${session.date}) | عنوان الحصة: ${safeTitle} | المهارة الأساسية: ${safeSkill} | أهداف البرنامج: ${goals || 'تكوين كشفي متوازن'}${directive ? `\nتوجيه خاص من القائد لـ Gemini: ${directive}` : ''}${ground ? `\nمرجع المنهاج والمقتطفات:\n${ground}` : ''}`,
+      systemInstruction: `أنت مصمم عروض كشفية محترف مدعوم بـ Gemini. ${rule} ${presentationStyle} استند مباشرة إلى مرجع المنهاج المرفق واذكر المراجع المستخدمة في curriculumRefs. أنشئ بطاقة فنية موجزة، وتوزيعاً زمنياً واقعياً (90 دقيقة)، وعرضاً تقديمياً احترافياً ممتعاً ومتكاملاً من 9 شرائح بالترتيب: cover, warmup, objectives, concept, steps, activity, challenge, values, closing.${directive ? ` نفّذ توجيه القائد الخاص بدقة في تصميم الشرائح والأنشطة.` : ''}`,
+      responseSchema: SESSION_SCHEMA,
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as SessionDetail;
-    res.json({ detail: parsed });
+    const parsed = safeParseJson<Partial<SessionDetail>>(response.text, {});
+    const detail = sanitizeSessionDetail(parsed, safeTitle, safeSkill);
+    res.json({ detail });
   } catch (err) {
     const { status, message } = getReadableError(err);
     res.status(status).json({ error: message });
@@ -490,23 +905,21 @@ app.post('/api/session/refine', async (req: Request, res: Response) => {
       return;
     }
 
+    const safeTitle = (session?.title || '').trim() || `حصة الأسبوع ${session?.week || 1}`;
+    const safeSkill = (session?.coreSkill || '').trim() || 'المهارات الكشفية الأساسية';
     const rule = (curriculumRule || '').trim() || STAGE_CURRICULUM_RULES[stage];
     const presentationStyle = STAGE_PRESENTATION_STYLE[stage];
     const ground = (referenceGround || '').trim();
     const ai = getAiClient();
-    const response = await ai.models.generateContent({
-      model: MODEL_NAME,
-      contents: `الحصة: ${session?.title || ''} (${session?.coreSkill || ''})${ground ? `\nمرجع المنهج: ${ground}` : ''}\nالتعديل المطلوب: ${instruction.trim()}\nالحصة الحالية JSON:\n${JSON.stringify(currentDetail)}`,
-      config: {
-        systemInstruction: `أنت مصمم حصص وعروض كشفية. ${rule} ${presentationStyle} طبّق التعديل المطلوب بدقة مع الحفاظ على 5 شرائح بالترتيب cover, objectives, steps, challenge, closing.`,
-        responseMimeType: 'application/json',
-        responseSchema: SESSION_SCHEMA,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+    const response = await callGeminiWithFallback(ai, {
+      contents: `الحصة: ${safeTitle} (${safeSkill})${ground ? `\nمرجع المنهاج والمقتطفات:\n${ground}` : ''}\nالتعديل المطلوب من القائد لـ Gemini: ${instruction.trim()}\nالحصة الحالية JSON:\n${JSON.stringify(currentDetail)}`,
+      systemInstruction: `أنت مصمم حصص وعروض كشفية تعمل بـ Gemini. ${rule} ${presentationStyle} طبّق التعديل المطلوب بدقة على البطاقة الفنية والتوزيع الزمني والشرائح مع الحفاظ على بنية عرض شاملة من 9 شرائح بالترتيب cover, warmup, objectives, concept, steps, activity, challenge, values, closing وتحديث curriculumRefs.`,
+      responseSchema: SESSION_SCHEMA,
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as SessionDetail;
-    res.json({ detail: parsed });
+    const parsed = safeParseJson<Partial<SessionDetail>>(response.text, currentDetail);
+    const detail = sanitizeSessionDetail(parsed, safeTitle, safeSkill);
+    res.json({ detail });
   } catch (err) {
     const { status, message } = getReadableError(err);
     res.status(status).json({ error: message });

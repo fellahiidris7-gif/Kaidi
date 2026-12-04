@@ -2,23 +2,22 @@ import type {
   AnnualPlanConfig,
   AnnualPlanItem,
   AppSettings,
+  ChatMessage,
   CurriculumRule,
-  CurriculumScope,
   LeaderProfile,
-  SavedActivity,
   ScoutStage,
   SessionDetail,
   StoredPdfCurriculum,
 } from '../types';
-import { DEFAULT_CURRICULA, DEFAULT_SAVED_ACTIVITIES } from '../core/curricula';
+import { DEFAULT_CURRICULA } from '../core/curricula';
 
 const KEYS = {
   LEADER: 'kashafai_leader_v1',
   ANNUAL: 'kashafai_annual_v1',
-  SESSIONS: 'kashafai_sessions_v1',
+  SESSIONS: 'kashafai_sessions_v3',
   CURRICULA: 'kashafai_curricula_v1',
   PDF_REFS: 'kashafai_pdf_refs_v1',
-  ACTIVITIES: 'kashafai_activities_v1',
+  CHAT: 'kashafai_chat_v1',
   SETTINGS: 'kashafai_settings_v1',
 };
 
@@ -32,8 +31,21 @@ export function loadLeaderProfile(): LeaderProfile | null {
   try {
     const raw = localStorage.getItem(KEYS.LEADER);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as LeaderProfile;
-    return parsed?.name ? parsed : null;
+    const parsed = JSON.parse(raw) as Partial<LeaderProfile>;
+    if (!parsed?.name && !parsed?.firstName) return null;
+    const stage: ScoutStage =
+      parsed.stage && ['أشبال', 'كشاف', 'متقدم', 'جوالة'].includes(parsed.stage)
+        ? parsed.stage
+        : 'كشاف';
+    const firstName = parsed.firstName || parsed.name?.split(' ')[0] || 'قائد';
+    const lastName = parsed.lastName || parsed.name?.split(' ').slice(1).join(' ') || '';
+    return {
+      firstName,
+      lastName,
+      name: `${firstName}${lastName ? ` ${lastName}` : ''}`.trim(),
+      stage,
+      unit: parsed.unit || `وحدة ${stage}`,
+    };
   } catch {
     return null;
   }
@@ -52,7 +64,17 @@ export function loadAnnualState(): StoredAnnualState | null {
     const raw = localStorage.getItem(KEYS.ANNUAL);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredAnnualState;
-    return Array.isArray(parsed?.items) ? parsed : null;
+    if (!Array.isArray(parsed?.items)) return null;
+    return {
+      ...parsed,
+      items: parsed.items.map((item, idx) => ({
+        week: Number(item?.week) || idx + 1,
+        date: typeof item?.date === 'string' ? item.date : '',
+        title: typeof item?.title === 'string' ? item.title : '',
+        coreSkill: typeof item?.coreSkill === 'string' ? item.coreSkill : '',
+        completed: Boolean(item?.completed),
+      })),
+    };
   } catch {
     return null;
   }
@@ -95,47 +117,97 @@ export function saveCurricula(next: Record<ScoutStage, CurriculumRule>): void {
   localStorage.setItem(KEYS.CURRICULA, JSON.stringify(next));
 }
 
-export function loadPdfCurricula(): Partial<Record<CurriculumScope, StoredPdfCurriculum>> {
+export function loadPdfCurricula(): Partial<Record<ScoutStage, StoredPdfCurriculum>> {
   try {
     const raw = localStorage.getItem(KEYS.PDF_REFS);
     if (!raw) return {};
-    return (JSON.parse(raw) as Partial<Record<CurriculumScope, StoredPdfCurriculum>>) || {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<StoredPdfCurriculum>>;
+    const validStages: ScoutStage[] = ['أشبال', 'كشاف', 'متقدم', 'جوالة'];
+    const result: Partial<Record<ScoutStage, StoredPdfCurriculum>> = {};
+
+    for (const stage of validStages) {
+      const entry = parsed?.[stage];
+      if (!entry || typeof entry.extractedText !== 'string') continue;
+      let sections: Array<{ ref: string; text: string }> =
+        Array.isArray(entry.sections) && entry.sections.length > 0 ? entry.sections : [];
+
+      const isSingleLegacyStub =
+        sections.length === 0 ||
+        (sections.length === 1 &&
+          sections[0]?.ref === 'ملخص المنهاج' &&
+          entry.extractedText.length > 1600);
+
+      if (isSingleLegacyStub) {
+        const clean = entry.extractedText.trim();
+        const generated: Array<{ ref: string; text: string }> = [];
+        const chunkSize = 1400;
+        const step = 1200;
+        for (let pos = 0, idx = 1; pos < clean.length && idx <= 80; pos += step, idx++) {
+          generated.push({
+            ref: `قسم ${idx}`,
+            text: clean.slice(pos, pos + chunkSize),
+          });
+        }
+        sections = generated.length > 0 ? generated : [{ ref: 'قسم 1', text: clean.slice(0, 1400) }];
+      }
+      result[stage] = {
+        stage,
+        fileName: entry.fileName || `منهاج-${stage}.pdf`,
+        fileSize: Number(entry.fileSize) || entry.extractedText.length,
+        pageCount: Number(entry.pageCount) || sections.length,
+        uploadedAt: entry.uploadedAt || new Date().toISOString().slice(0, 10),
+        extractedText: entry.extractedText,
+        sections,
+        referenceIndex: {
+          themes: Array.isArray(entry.referenceIndex?.themes) ? entry.referenceIndex.themes : [],
+          skills: Array.isArray(entry.referenceIndex?.skills) ? entry.referenceIndex.skills : [],
+          values: Array.isArray(entry.referenceIndex?.values) ? entry.referenceIndex.values : [],
+          keyRules: Array.isArray(entry.referenceIndex?.keyRules)
+            ? entry.referenceIndex.keyRules
+            : [],
+          summaryNote: entry.referenceIndex?.summaryNote || '',
+        },
+        analyzedByAi: Boolean(entry.analyzedByAi),
+      };
+    }
+
+    return result;
   } catch {
     return {};
   }
 }
 
 export function savePdfCurricula(
-  next: Partial<Record<CurriculumScope, StoredPdfCurriculum>>
+  next: Partial<Record<ScoutStage, StoredPdfCurriculum>>
 ): void {
   localStorage.setItem(KEYS.PDF_REFS, JSON.stringify(next));
 }
 
-export function loadSavedActivities(): SavedActivity[] {
+export function loadChatHistory(): Partial<Record<ScoutStage, ChatMessage[]>> {
   try {
-    const raw = localStorage.getItem(KEYS.ACTIVITIES);
-    if (!raw) return DEFAULT_SAVED_ACTIVITIES;
-    const parsed = JSON.parse(raw) as SavedActivity[];
-    return Array.isArray(parsed) ? parsed : DEFAULT_SAVED_ACTIVITIES;
+    const raw = localStorage.getItem(KEYS.CHAT);
+    if (!raw) return {};
+    return (JSON.parse(raw) as Partial<Record<ScoutStage, ChatMessage[]>>) || {};
   } catch {
-    return DEFAULT_SAVED_ACTIVITIES;
+    return {};
   }
 }
 
-export function saveSavedActivities(next: SavedActivity[]): void {
-  localStorage.setItem(KEYS.ACTIVITIES, JSON.stringify(next));
+export function saveChatHistory(next: Partial<Record<ScoutStage, ChatMessage[]>>): void {
+  localStorage.setItem(KEYS.CHAT, JSON.stringify(next));
 }
 
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(KEYS.SETTINGS);
-    if (!raw) return { engineMode: 'live' };
-    const parsed = JSON.parse(raw) as AppSettings;
+    if (!raw) return { engineMode: 'live', theme: 'dark' };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
     return {
       engineMode: parsed?.engineMode === 'local' ? 'local' : 'live',
+      theme: parsed?.theme === 'light' ? 'light' : 'dark',
     };
   } catch {
-    return { engineMode: 'live' };
+    return { engineMode: 'live', theme: 'dark' };
   }
 }
 
